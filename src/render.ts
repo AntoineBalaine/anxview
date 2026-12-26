@@ -3,6 +3,19 @@ import type { Context } from "./main";
 
 export const help = "j/k move  l/h open/close  space check out  p pull  d drop  / filter  r reload  g lazygit  q quit";
 
+/** We use the basic terminal colours, so that they follow the theme of the terminal. */
+export const colors = { green: "32", yellow: "33", blue: "34;1", grey: "90" };
+
+export function paint(text: string, color: string): string {
+  return `\x1b[${color}m${text}\x1b[0m`;
+}
+
+/** Green means complete, yellow means partial, and grey means absent. */
+export function stateColor(count: number, total: number): string {
+  if (count === 0) return colors.grey;
+  return count === total ? colors.green : colors.yellow;
+}
+
 export function formatSize(bytes: number): string {
   const units = ["B", "K", "M", "G", "T"];
   let value = bytes;
@@ -40,11 +53,33 @@ export function formatHeader(context: Context, width: number): string {
   return fit(`${fit(context.repo.workTree, nameColumnWidth(width))}     size  here  checked out`, width);
 }
 
-export function formatRow(context: Context, node: TreeNode, width: number): string {
+/**
+ * Each column is padded before it is painted, because colour codes take no space on the screen.
+ * The row under the cursor is not painted, because a colour reset would end its highlighting.
+ */
+export function formatRow(context: Context, node: TreeNode, width: number, selected: boolean): string {
   const depth = node.path.split("/").length - 1;
   const arrow = node.children ? (context.expanded.has(node.path) ? "▾ " : "▸ ") : "  ";
   const label = "  ".repeat(depth) + arrow + node.name + (node.children ? "/" : "");
-  return `${fit(label, nameColumnWidth(width))} ${formatSize(node.bytes).padStart(8)}  ${hereMark(node)}     ${checkedOutLabel(node)}`;
+  const name = fit(label, nameColumnWidth(width));
+  const size = formatSize(node.bytes).padStart(8);
+  const here = hereMark(node);
+  const checkedOut = checkedOutLabel(node).padEnd(11);
+  if (selected) return `\x1b[7m${name} ${size}  ${here}     ${checkedOut}\x1b[0m`;
+
+  // A folder is blue, and a file which is not checked out is grey.
+  let nameColor = node.filesCheckedOut === 0 ? colors.grey : "0";
+  if (node.children) nameColor = colors.blue;
+  const paintedHere = paint(here, stateColor(node.filesHere, node.files));
+  const paintedCheckedOut = paint(checkedOut, stateColor(node.filesCheckedOut, node.files));
+  return `${paint(name, nameColor)} ${size}  ${paintedHere}     ${paintedCheckedOut}`;
+}
+
+export function formatLegend(): string {
+  const all = paint("●", colors.green);
+  const some = paint("◐", colors.yellow);
+  const none = paint("○", colors.grey);
+  return `here: ${all} all content is on this Mac  ${some} some of it  ${none} none of it`;
 }
 
 /** Keep the cursor inside the part of the list which is on the screen. */
@@ -65,10 +100,9 @@ export function render(context: Context): void {
       lines.push("");
       continue;
     }
-    const row = fit(formatRow(context, node, width), width);
-    lines.push(index === context.cursor ? `\x1b[7m${row}\x1b[0m` : row);
+    lines.push(formatRow(context, node, width, index === context.cursor));
   }
-  lines.push(fit("here: ● all content is on this Mac  ◐ some of it  ○ none of it", width));
+  lines.push(formatLegend());
   lines.push(fit("size: total in the tank   checked out: the files appear in your home folder", width));
   lines.push(fit(context.message, width));
   lines.push(`\x1b[2m${fit(help, width)}\x1b[0m`);
