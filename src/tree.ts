@@ -19,6 +19,8 @@ export class TreeNode {
   /** How the server differs for this file, and how many files differ below this folder. */
   incoming: "new" | "changed" | "deleted" | null = null;
   incomingCount = 0;
+  /** The number of local changes of each kind at or below this row. */
+  changes: Partial<Record<"M" | "S" | "↑" | "!", number>> = {};
   /** True for a row which stands for something that this Mac does not have yet. */
   onlyOnServer = false;
   /** For such a row, the number of files and of annexed files, and whether a size is unknown. */

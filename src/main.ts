@@ -1,18 +1,21 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { applyChanges, loadChanges, LocalChanges, type ChangeRow } from "./changes";
+import { changesKey, messageKey, openChanges, refreshChanges } from "./changesView";
 import { annexedFiles, commitsAhead, moveProblem, push, moveToAnnex, moveToGit, plainFiles } from "./annex";
 import { copyToClipboard } from "./clipboard";
 import { checkOut, pull, sparseFolders, uncheck, uncheckProblem } from "./actions";
 import { Repo, runInteractive } from "./git";
 import { readLog } from "./log";
+import { editFile, editProblem } from "./edit";
 import { applyIncoming, incomingChanges } from "./incoming";
 import { loadLocations, type LocationLog, type Summary } from "./locations";
 import { formatSize, render } from "./render";
 import { targets } from "./selection";
 import { addMissing, collectRows, loadTree, TreeNode } from "./tree";
 
-export type Mode = "browse" | "filter" | "confirm" | "pause";
+export type Mode = "browse" | "filter" | "confirm" | "pause" | "message";
 export type Action = (repo: Repo, nodes: TreeNode[]) => boolean;
 
 /** All the state of the running viewer. The functions receive it as an argument and modify it. */
@@ -37,6 +40,14 @@ export class Context {
   showLog = false;
   logLines: string[] = [];
   logTop = 0;
+  showChanges = false;
+  changes = new LocalChanges();
+  changeRows: ChangeRow[] = [];
+  changeCursor = 0;
+  changeTop = 0;
+  diffLines: string[] = [];
+  diffTop = 0;
+  commitMessage = "";
   /** What we know about the server, shown when there is no other message. */
   server = "";
   fetching: ReturnType<typeof startRefresh> | null = null;
@@ -81,6 +92,7 @@ export function showIncoming(context: Context): void {
   const path = context.rows[context.cursor]?.path;
   const changes = incomingChanges(context.repo);
   applyIncoming(context.root, changes);
+  applyChanges(context.root, loadChanges(context.repo));
   updateRows(context);
   restoreCursor(context, path);
   context.summaries.clear();
@@ -128,6 +140,9 @@ export function reload(context: Context): void {
   applyIncoming(context.root, incomingChanges(context.repo));
   updateRows(context);
   restoreCursor(context, path);
+  // The marks of the local changes belong to the tree which was just read.
+  if (context.showChanges) refreshChanges(context);
+  else applyChanges(context.root, loadChanges(context.repo));
 }
 
 export function enterScreen(): void {
@@ -234,6 +249,26 @@ export function openLazygit(context: Context): void {
   runInteractive(context.repo, ["lazygit"]);
   enterScreen();
   reload(context);
+}
+
+/** Edit a file outside of the full screen view, and read the repository again afterwards. */
+export function openEditor(context: Context, path: string): void {
+  const problem = editProblem(context.repo, path);
+  if (problem !== null) {
+    context.message = problem;
+    return;
+  }
+  stopRefresh(context);
+  leaveScreen();
+  const error = editFile(context.repo, path);
+  enterScreen();
+  reload(context);
+  if (error !== null) context.message = error;
+}
+
+export function editNode(context: Context, node: TreeNode): void {
+  if (node.children) context.message = "Only a file can be edited.";
+  else openEditor(context, node.path);
 }
 
 export function quit(context: Context): void {
@@ -350,6 +385,7 @@ export function browseKey(context: Context, key: string): void {
   else if (key === "/") context.mode = "filter";
   else if (key === "?") context.showHelp = true;
   else if (key === "L") openLog(context);
+  else if (key === "v") openChanges(context);
   else if (key === "P") askPush(context);
   else if (key === "p") askPull(context);
   else if (key === "u") context.selection.clear();
@@ -359,6 +395,7 @@ export function browseKey(context: Context, key: string): void {
   else if (key === "w") context.showDetails = !context.showDetails;
   else if (node && (key === "l" || key === "\r" || key === "\x1b[C")) openNode(context, node);
   else if (node && (key === "h" || key === "\x1b[D")) closeNode(context, node);
+  else if (node && key === "e") editNode(context, node);
   else if (node && key === " ") toggleSelection(context, node);
   else if ("cdyAG".includes(key)) entryKey(context, key, targets(context.root, context.selection, node));
   if (context.mode === "filter") context.message = `/${context.filter}`;
@@ -395,9 +432,11 @@ export function handleKey(context: Context, key: string): void {
   if (key === "\x03") quit(context);
   if (context.showHelp) helpKey(context, key);
   else if (context.showLog) logKey(context, key);
-  else if (context.mode === "browse") browseKey(context, key);
-  else if (context.mode === "filter") filterKey(context, key);
+  else if (context.mode === "message") messageKey(context, key);
   else if (context.mode === "confirm") confirmKey(context, key);
+  else if (context.mode === "filter") filterKey(context, key);
+  else if (context.mode === "browse" && context.showChanges) changesKey(context, key);
+  else if (context.mode === "browse") browseKey(context, key);
   else {
     context.mode = "browse";
     enterScreen();

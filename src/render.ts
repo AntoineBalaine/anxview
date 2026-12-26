@@ -1,4 +1,5 @@
 import { formatDetails } from "./details";
+import { renderChanges } from "./changesView";
 import { overlayHelp } from "./help";
 import { formatQuestion, overlay, questionWidth } from "./modal";
 import { Summary, summarize } from "./locations";
@@ -63,6 +64,16 @@ export function incomingMark(node: TreeNode): string {
   return node.onlyOnServer ? "  new" : "";
 }
 
+/** The local changes come first, then what differs on the server. A folder shows how many. */
+export function rowMark(node: TreeNode): string {
+  let local = "";
+  for (const mark of ["!", "M", "S", "↑"] as const) {
+    const count = node.changes[mark];
+    if (count) local += ` ${mark}${node.children ? count : ""}`;
+  }
+  return (local ? ` ${local}` : "") + incomingMark(node);
+}
+
 /** Cut or pad a text to a given number of characters, after removing control characters. */
 export function fit(text: string, width: number): string {
   const characters = [...text.replace(/[\x00-\x1f\x7f]/g, "?").normalize("NFC")];
@@ -89,7 +100,7 @@ export function formatRow(context: Context, node: TreeNode, width: number, selec
   const marked = context.selection.has(node.path);
   const label = (marked ? "▌" : " ") + "  ".repeat(depth) + arrow + node.name + (node.children ? "/" : "");
   // The mark keeps its room at the end of the column, and a long name is cut before it.
-  const mark = incomingMark(node);
+  const mark = rowMark(node);
   const columnWidth = nameColumnWidth(width);
   const labelWidth = Math.min([...label].length, columnWidth - [...mark].length);
   const name = fit(label, labelWidth);
@@ -185,6 +196,10 @@ export function render(context: Context): void {
   const width = (process.stdout.columns || 80) - 1;
   if (context.showLog) {
     renderLog(context, width);
+    return;
+  }
+  if (context.showChanges) {
+    renderChanges(context, width);
     return;
   }
   const height = Math.max(1, (process.stdout.rows || 24) - 5);
