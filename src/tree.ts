@@ -90,9 +90,12 @@ export function annexSize(linkTarget: string): number | null {
 export function readLinkTargets(repo: Repo, files: TrackedFile[]): Map<string, string> {
   const wanted = new Set<string>();
   for (const file of files) {
-    if (file.mode === "120000") wanted.add(file.sha);
+    if (file.mode === "120000" && !repo.linkTargets.has(file.sha)) wanted.add(file.sha);
   }
-  return readBlobs(repo, wanted);
+  if (wanted.size > 0) {
+    for (const [sha, target] of readBlobs(repo, wanted)) repo.linkTargets.set(sha, target);
+  }
+  return repo.linkTargets;
 }
 
 /** An unlocked annexed file whose content is absent is a small regular file which names its key. */

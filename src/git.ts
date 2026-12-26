@@ -2,6 +2,8 @@ import { logPath, writeLog } from "./log";
 
 /** The location of the repository that the viewer works on. */
 export class Repo {
+  /** The targets of the links which were read already. A git object never changes. */
+  linkTargets = new Map<string, string>();
   gitDir: string;
   workTree: string;
 

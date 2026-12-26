@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { applyChanges, loadChanges, LocalChanges, type ChangeRow } from "./changes";
+import { output, applyChanges, loadChanges, LocalChanges, type ChangeRow } from "./changes";
 import { changesKey, messageKey, openChanges, refreshChanges } from "./changesView";
 import { annexedFiles, commitsAhead, moveProblem, push, moveToAnnex, moveToGit, plainFiles } from "./annex";
 import { copyToClipboard } from "./clipboard";
@@ -37,6 +37,8 @@ export class Context {
   /** The paths which were marked with the space bar. */
   selection = new Set<string>();
   locations: LocationLog;
+  /** The commit of the git-annex branch from which the locations were read. */
+  locationsVersion = "";
   showDetails = true;
   showHelp = false;
   showLog = false;
@@ -139,7 +141,12 @@ export function stopRefresh(context: Context): void {
 export function reload(context: Context): void {
   const path = context.rows[context.cursor]?.path;
   context.root = loadTree(context.repo);
-  context.locations = loadLocations(context.repo);
+  // Reading the location log takes a while, so we only do it when its branch has moved.
+  const version = output(context.repo, ["rev-parse", "git-annex"]);
+  if (version !== context.locationsVersion) {
+    context.locations = loadLocations(context.repo);
+    context.locationsVersion = version;
+  }
   context.summaries.clear();
   applyIncoming(context.root, incomingChanges(context.repo));
   updateRows(context);
@@ -147,6 +154,18 @@ export function reload(context: Context): void {
   // The marks of the local changes belong to the tree which was just read.
   if (context.showChanges) refreshChanges(context);
   else applyChanges(context.root, loadChanges(context.repo));
+}
+
+/**
+ * Come back from a program which used the terminal. Reading the repository takes a moment, so we
+ * draw what we had before, instead of leaving the screen blank.
+ */
+export function returnToScreen(context: Context): void {
+  enterScreen();
+  context.message = "Reading the tank…";
+  render(context);
+  context.message = "";
+  reload(context);
 }
 
 export function enterScreen(): void {
@@ -251,8 +270,7 @@ export function openLazygit(context: Context): void {
   stopRefresh(context);
   leaveScreen();
   runInteractive(context.repo, ["lazygit"]);
-  enterScreen();
-  reload(context);
+  returnToScreen(context);
 }
 
 /** Edit a file outside of the full screen view, and read the repository again afterwards. */
@@ -265,8 +283,7 @@ export function openEditor(context: Context, path: string): void {
   stopRefresh(context);
   leaveScreen();
   const error = editFile(context.repo, path);
-  enterScreen();
-  reload(context);
+  returnToScreen(context);
   if (error !== null) context.message = error;
 }
 
@@ -287,8 +304,7 @@ export function addFromFolder(context: Context, node: TreeNode | undefined): voi
   stopRefresh(context);
   leaveScreen();
   const succeeded = openLf(context.repo, path);
-  enterScreen();
-  reload(context);
+  returnToScreen(context);
   context.message = succeeded ? "Press v to see what was added." : "lf could not be run.";
 }
 
@@ -462,8 +478,7 @@ export function handleKey(context: Context, key: string): void {
   else if (context.mode === "browse") browseKey(context, key);
   else {
     context.mode = "browse";
-    enterScreen();
-    reload(context);
+    returnToScreen(context);
   }
 }
 
