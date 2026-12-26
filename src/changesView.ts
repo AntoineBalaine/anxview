@@ -1,5 +1,9 @@
-import { changeRows, commit, loadChanges, applyChanges, rowDiff, stage, unstage, type ChangeRow } from "./changes";
+import { changeRows, commit, loadChanges, applyChanges, rowDiff, stage, type ChangeRow } from "./changes";
 import { askPush, openEditor, openLazygit, perform, type Context } from "./main";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { chooseStorage, stagePaths, unstagePaths } from "./staging";
+import type { Storage } from "./storage";
 import { changesShortcuts, overlayHelp } from "./help";
 import { formatQuestion, frame, overlay, questionWidth } from "./modal";
 import { colors, fit, paint } from "./render";
@@ -10,6 +14,11 @@ export const changesHint = "? shortcuts   q back";
 export function refreshChanges(context: Context): void {
   const previous = context.changeRows[context.changeCursor];
   context.changes = loadChanges(context.repo);
+  for (const path of context.unadded.keys()) {
+    // A file which was added elsewhere, or deleted, is not waiting anymore.
+    if (context.changes.staged.has(path) || !existsSync(join(context.repo.workTree, path))) context.unadded.delete(path);
+    else context.changes.unadded.push(path);
+  }
   applyChanges(context.root, context.changes);
   context.changeRows = changeRows(context.changes);
   context.changeCursor = Math.min(context.changeCursor, Math.max(0, context.changeRows.length - 1));
@@ -50,10 +59,17 @@ export function toggleStage(context: Context, row: ChangeRow): void {
     context.message = "Resolve the conflict in lazygit, which g opens.";
     return;
   }
-  const action = row.staged === "all" ? unstage : stage;
-  const error = action(context.repo, row.paths);
+  const action = row.staged === "all" ? unstagePaths : stagePaths;
+  const error = action(context, row.paths);
   refreshChanges(context);
   if (error) context.message = error;
+}
+
+export function storageRow(context: Context, row: ChangeRow, storage: Storage): void {
+  if (row.kind !== "file" && row.kind !== "folder") return;
+  const message = chooseStorage(context, row, storage);
+  refreshChanges(context);
+  context.message = message;
 }
 
 export function editRow(context: Context, row: ChangeRow): void {
@@ -66,7 +82,7 @@ export function toggleAll(context: Context): void {
   const modified = [...context.changes.modified.keys()];
   const staged = [...context.changes.staged.keys()];
   if (modified.length === 0 && staged.length === 0) return;
-  const error = modified.length > 0 ? stage(context.repo, modified) : unstage(context.repo, staged);
+  const error = modified.length > 0 ? stage(context.repo, modified) : unstagePaths(context, staged);
   refreshChanges(context);
   if (error) context.message = error;
 }
@@ -105,6 +121,9 @@ export function changesKey(context: Context, key: string): void {
   else if (key === "a") toggleAll(context);
   else if (key === "C") askCommitMessage(context);
   else if (key === "e" && row) editRow(context, row);
+  else if (key === "X" && row) storageRow(context, row, "annex");
+  else if (key === "T" && row) storageRow(context, row, "git");
+  else if (key === "G") moveChange(context, context.changeRows.length - 1 - context.changeCursor);
   else if (key === "P") askPush(context);
   else if (key === "g") openLazygit(context);
   else if (key === "?") context.showHelp = true;

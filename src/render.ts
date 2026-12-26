@@ -64,6 +64,12 @@ export function incomingMark(node: TreeNode): string {
   return node.onlyOnServer ? "  new" : "";
 }
 
+/** Green for staged changes, and yellow when some changes are not staged yet, or null. */
+export function stagedColor(node: TreeNode): string | null {
+  if (!node.changes.S) return null;
+  return node.changes.M || node.changes["!"] ? colors.yellow : colors.green;
+}
+
 /** The local changes come first, then what differs on the server. A folder shows how many. */
 export function rowMark(node: TreeNode): string {
   let local = "";
@@ -120,8 +126,7 @@ export function formatRow(context: Context, node: TreeNode, width: number, selec
   }
   if (selected) return `\x1b[7m${name}${tail} ${size}  ${stored}  ${here}     ${checkedOut}\x1b[0m`;
 
-  // Only folders and selected rows are coloured. The other columns already tell the state of a row.
-  let nameColor = node.children ? colors.blue : "0";
+  let nameColor = stagedColor(node) ?? (node.children ? colors.blue : "0");
   if (marked) nameColor = "35;1";
   const paintedHere = paint(here, stateColor(node.filesHere, node.files));
   const paintedCheckedOut = paint(checkedOut, stateColor(node.filesCheckedOut, node.files));

@@ -1,3 +1,4 @@
+import { keepStorage, untrackFiles } from "./storage";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { actionEnvironment, report, runVisible, type Repo } from "./git";
@@ -90,6 +91,8 @@ export function moveToAnnex(repo: Repo, nodes: TreeNode[]): boolean {
   const moved =
     runOnPaths(repo, [...git, "rm", "--cached", "--sparse", "-q", "--"], paths) &&
     runOnPaths(repo, ["git", "annex", "add", "--force-large", "--"], paths) &&
+    // A line which keeps one of these files in git would move it back when it is edited.
+    keepStorage(repo, paths, "annex") === null &&
     runVisible(repo, ["git", "commit", "-q", "-m", `move to annex: ${nameOfEntries(nodes)}`]);
   if (!moved) {
     runOnPaths(repo, [...git, "reset", "-q", "--"], paths);
@@ -145,7 +148,7 @@ export function moveToGit(repo: Repo, nodes: TreeNode[]): boolean {
   addPlainGitRules(repo, paths);
   const moved =
     runVisible(repo, ["git", "add", "--sparse", ".gitattributes"]) &&
-    runOnPaths(repo, ["git", "annex", "unannex", "--"], paths) &&
+    untrackFiles(repo, paths) === null &&
     runOnPaths(repo, [...git, "-c", "annex.largefiles=nothing", "add", "--sparse", "--"], paths) &&
     runVisible(repo, ["git", "commit", "-q", "-m", `move to git: ${nameOfEntries(nodes)}`]);
   if (!moved) {

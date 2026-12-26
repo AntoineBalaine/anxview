@@ -5,7 +5,7 @@ A terminal viewer for a git-annex tank which is used with a sparse checkout.
 Start it with `bun ~/projects/anxview/src/main.ts`. It reads the git directory `~/.anx` and the
 work tree `~`, and you can change them with `ANXVIEW_GIT_DIR` and `ANXVIEW_WORK_TREE`.
 
-The keys `c`, `d`, `y`, `A` and `G` act on the selected entries, or on the one under the cursor
+The keys `c`, `d`, `y`, `X` and `T` act on the selected entries, or on the one under the cursor
 when nothing is selected.
 
 | Key | Action |
@@ -14,6 +14,7 @@ when nothing is selected.
 | `l` `h` or arrows | Open or close a folder |
 | `space` | Select or unselect, then move down |
 | `u` | Clear the selection |
+| `a` | Open `lf` to add files |
 | `e` | Edit the file under the cursor |
 | `v` | Open the changes view |
 | `c` | Check out |
@@ -25,8 +26,8 @@ when nothing is selected.
 | `d` | Drop the content and remove from the checkout |
 | `/` | Filter the visible rows by name |
 | `r` | Read the repository again |
-| `A` | Move plain git files to the annex and commit |
-| `G` | Move annexed files to plain git, add `.gitattributes` rules, and commit |
+| `X` | Move plain git files to the annex and commit |
+| `T` | Move annexed files to plain git, add `.gitattributes` rules, and commit |
 | `L` | Show the log of the commands, which is kept in `~/.cache/anxview/log` |
 | `g` | Open lazygit |
 | `q` | Quit |
@@ -52,10 +53,24 @@ edits a file, `PgUp` and `PgDn` scroll the changed lines, `a` stages or unstages
 It uses git's staging area, so it agrees with lazygit. Untracked files are not listed.
 
 The tank view marks rows with `M` (modified), `S` (staged), `↑` (not pushed) and `!` (conflict).
+The name of a file or folder with staged changes is green, or yellow when some are not staged.
+
+## Adding files
+
+`a` opens `lf` in the folder under the cursor. New files are marked `new → annex` or `new → git`,
+according to the rules of `.gitattributes`. `space` adds a file by those rules, or un-adds it when
+it is not committed yet. `l` and `Enter` do the same on a file, and open a folder. `X` adds to the
+annex and `T` to plain git. An override writes a line to `.gitattributes`. Your
+`lf` configuration still applies, except that `space`, `Enter`, `X`, `T` and opening a file have these meanings.
+
+`?` or `F1` lists these keys inside `lf`. This replaces the backward search of `?`.
+
+In the changes view, unstaging a new file un-adds it and gives back the ordinary file. It stays in
+the list as `??` until you quit, and `space` adds it again.
 
 ## Limits
 
 - Git removes a file which was checked out on its own when `git sparse-checkout` runs outside the viewer.
 - The sizes and marks describe the last committed or staged state of each file.
 - A file which is not checked out is shown as absent, even if its content is still in the annex store.
-- There is no key yet which adds new files.
+-

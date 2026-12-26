@@ -27,6 +27,8 @@ export class LocalChanges {
   staged = new Map<string, string>();
   modified = new Map<string, string>();
   commits: string[] = [];
+  /** The files which were un-added in this view. They are listed so they can be added again. */
+  unadded: string[] = [];
   unpushedPaths: string[] = [];
 }
 
@@ -74,6 +76,7 @@ export function parentFolder(path: string): string {
 /** Return the two status letters of git: the staged change, and then the one which is not staged. */
 export function statusLetters(changes: LocalChanges, path: string): string {
   if (changes.conflicts.has(path)) return "!!";
+  if (changes.unadded.includes(path)) return "??";
   return (changes.staged.get(path) ?? " ") + (changes.modified.get(path) ?? " ");
 }
 
@@ -82,7 +85,7 @@ export function stagedState(changes: LocalChanges, paths: string[]): ChangeRow["
   let unstaged = 0;
   for (const path of paths) {
     staged += changes.staged.has(path) ? 1 : 0;
-    unstaged += changes.modified.has(path) || changes.conflicts.has(path) ? 1 : 0;
+    unstaged += changes.modified.has(path) || changes.conflicts.has(path) || changes.unadded.includes(path) ? 1 : 0;
   }
   if (staged === 0) return "none";
   return unstaged === 0 ? "all" : "partly";
@@ -90,7 +93,7 @@ export function stagedState(changes: LocalChanges, paths: string[]): ChangeRow["
 
 /** Add the changed files, grouped below their folders. A file stays in place when it is staged. */
 export function addFiles(rows: ChangeRow[], changes: LocalChanges): void {
-  const all = new Set([...changes.conflicts.keys(), ...changes.staged.keys(), ...changes.modified.keys()]);
+  const all = new Set([...changes.conflicts.keys(), ...changes.staged.keys(), ...changes.modified.keys(), ...changes.unadded]);
   if (all.size === 0) return;
   rows.push(new ChangeRow("title", "Changed files"));
   const folders = new Map<string, string[]>();
@@ -217,6 +220,7 @@ export function rowDiff(repo: Repo, row: ChangeRow | undefined): string[] {
   if (row.kind === "commit") return output(repo, ["show", "--stat", "--format=%h %an, %ar%n%n%s%n", row.status]).split("\n");
   if (row.kind === "folder") return [`${row.paths.length} changed files`];
   if (row.kind !== "file") return [];
+  if (row.status === "??") return ["Not added. Press space to add it."];
   if (row.status === "!!") return ["Resolve this conflict in lazygit, which g opens."];
   const path = row.paths[0]!;
   if (row.staged === "none") return fileDiff(repo, false, path);

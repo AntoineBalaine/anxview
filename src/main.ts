@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { applyChanges, loadChanges, LocalChanges, type ChangeRow } from "./changes";
@@ -9,6 +9,8 @@ import { checkOut, pull, sparseFolders, uncheck, uncheckProblem } from "./action
 import { Repo, runInteractive } from "./git";
 import { readLog } from "./log";
 import { editFile, editProblem } from "./edit";
+import { openLf } from "./lf";
+import type { Storage } from "./storage";
 import { applyIncoming, incomingChanges } from "./incoming";
 import { loadLocations, type LocationLog, type Summary } from "./locations";
 import { formatSize, render } from "./render";
@@ -48,6 +50,8 @@ export class Context {
   diffLines: string[] = [];
   diffTop = 0;
   commitMessage = "";
+  /** The files which were un-added in the changes view, with the storage which they had. */
+  unadded = new Map<string, Storage>();
   /** What we know about the server, shown when there is no other message. */
   server = "";
   fetching: ReturnType<typeof startRefresh> | null = null;
@@ -271,6 +275,23 @@ export function editNode(context: Context, node: TreeNode): void {
   else openEditor(context, node.path);
 }
 
+/** Open lf in the folder of the entry, to choose the files to add. */
+export function addFromFolder(context: Context, node: TreeNode | undefined): void {
+  let folder = node ?? context.root;
+  if (!folder.children) folder = folder.parent ?? context.root;
+  const path = join(context.repo.workTree, folder.path);
+  if (!existsSync(path)) {
+    context.message = "This folder is not checked out.";
+    return;
+  }
+  stopRefresh(context);
+  leaveScreen();
+  const succeeded = openLf(context.repo, path);
+  enterScreen();
+  reload(context);
+  context.message = succeeded ? "Press v to see what was added." : "lf could not be run.";
+}
+
 export function quit(context: Context): void {
   stopRefresh(context);
   leaveScreen();
@@ -370,8 +391,8 @@ export function entryKey(context: Context, key: string, nodes: TreeNode[]): void
   if (key === "c") askCheckOut(context, local);
   else if (key === "d") askRemove(context, local);
   else if (key === "y") copyPaths(context, local);
-  else if (key === "A") askMoveToAnnex(context, local);
-  else if (key === "G") askMoveToGit(context, local);
+  else if (key === "X") askMoveToAnnex(context, local);
+  else if (key === "T") askMoveToGit(context, local);
 }
 
 export function browseKey(context: Context, key: string): void {
@@ -382,10 +403,12 @@ export function browseKey(context: Context, key: string): void {
   else if (key === "k" || key === "\x1b[A") moveCursor(context, -1);
   else if (key === "\x1b[6~" || key === "\x04") moveCursor(context, 15);
   else if (key === "\x1b[5~" || key === "\x15") moveCursor(context, -15);
+  else if (key === "G") moveCursor(context, context.rows.length);
   else if (key === "/") context.mode = "filter";
   else if (key === "?") context.showHelp = true;
   else if (key === "L") openLog(context);
   else if (key === "v") openChanges(context);
+  else if (key === "a") addFromFolder(context, node);
   else if (key === "P") askPush(context);
   else if (key === "p") askPull(context);
   else if (key === "u") context.selection.clear();
@@ -397,7 +420,7 @@ export function browseKey(context: Context, key: string): void {
   else if (node && (key === "h" || key === "\x1b[D")) closeNode(context, node);
   else if (node && key === "e") editNode(context, node);
   else if (node && key === " ") toggleSelection(context, node);
-  else if ("cdyAG".includes(key)) entryKey(context, key, targets(context.root, context.selection, node));
+  else if ("cdyXT".includes(key)) entryKey(context, key, targets(context.root, context.selection, node));
   if (context.mode === "filter") context.message = `/${context.filter}`;
   else if (key === "\x1b") updateRows(context);
 }
