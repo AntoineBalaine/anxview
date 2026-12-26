@@ -135,6 +135,7 @@ export function tallyFor(tallies: Map<string, Tally>, uuid: string): Tally {
 
 /** Add one file to a summary. */
 export function summarizeFile(summary: Summary, log: LocationLog, node: TreeNode): void {
+  if (node.onlyOnServer) return;
   if (node.key === null) {
     summary.plain.add(node.bytes);
     return;

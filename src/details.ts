@@ -1,5 +1,5 @@
 import type { LocationLog, Summary } from "./locations";
-import { colors, fit, formatSize, paint } from "./render";
+import { colors, fit, formatSize, paint, serverSize } from "./render";
 import type { TreeNode } from "./tree";
 
 /** One line of the details panel, before it is padded and painted. */
@@ -85,6 +85,12 @@ export function formatDetails(
 ): string[] {
   const lines: PanelLine[] = [];
   wrap(node.name + (node.children ? "/" : ""), width, "", "1", lines);
+  if (node.onlyOnServer) {
+    wrap("New on the server. Press p to pull it.", width, "", colors.yellow, lines);
+    const size = serverSize(node);
+    wrap(`${node.serverFiles} files, ${size}`, width, "", "0", lines);
+    return paintLines(lines, width, height);
+  }
   if (node.children) describeFolder(log, summary, width, lines);
   else describeFile(log, summary, width, lines);
   lines.push(new PanelLine(""));

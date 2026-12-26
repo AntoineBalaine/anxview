@@ -1,3 +1,5 @@
+import { logPath, writeLog } from "./log";
+
 /** The location of the repository that the viewer works on. */
 export class Repo {
   gitDir: string;
@@ -43,15 +45,37 @@ export function readGit(repo: Repo, args: string[], input?: Buffer): Buffer {
   return result.stdout;
 }
 
-/** Run a command that changes the repository, with its output visible to the user. Return true on success. */
-export function runVisible(repo: Repo, command: string[]): boolean {
-  process.stdout.write(`\n$ ${command.join(" ")}\n`);
-  const result = Bun.spawnSync(command, {
+/** Print a message and keep it in the log. */
+export function report(message: string): void {
+  process.stdout.write(message);
+  writeLog(message);
+}
+
+/**
+ * Run a command that changes the repository. Its output is shown as it arrives, and `tee` also
+ * copies it to the log. Return true on success.
+ */
+export function runVisible(repo: Repo, command: string[], shownAs = command.join(" ")): boolean {
+  report(`\n$ ${shownAs}\n`);
+  const script = 'log=$1; shift; "$@" 2>&1 | tee -a "$log"';
+  const result = Bun.spawnSync(["bash", "-o", "pipefail", "-c", script, "anxview", logPath(), ...command], {
     cwd: repo.workTree,
     env: actionEnvironment(repo),
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",
   });
+  if (result.exitCode !== 0) report(`The command failed with status ${result.exitCode}.\n`);
   return result.exitCode === 0;
+}
+
+/** Give the terminal to a full screen program, whose output is not worth keeping in the log. */
+export function runInteractive(repo: Repo, command: string[]): void {
+  Bun.spawnSync(command, {
+    cwd: repo.workTree,
+    env: actionEnvironment(repo),
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
 }

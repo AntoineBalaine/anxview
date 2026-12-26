@@ -1,6 +1,7 @@
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { actionEnvironment, readGit, runVisible, type Repo } from "./git";
+import { actionEnvironment, readGit, report, runVisible, type Repo } from "./git";
+import { commitsBehind } from "./incoming";
 import { parseIndex, type TreeNode } from "./tree";
 
 /** Return the folders listed in the sparse checkout, which is in cone mode. */
@@ -54,9 +55,9 @@ export function checkOutFiles(repo: Repo, paths: string[]): boolean {
 
 /**
  * Change the list of folders. Git removes the files which were checked out one by one when it does
- * so, therefore we put them back, except for the ones below the folder which the user is removing.
+ * so, therefore we put them back, except for the ones below the folders which the user is removing.
  */
-export function changeFolders(repo: Repo, args: string[], removedFolder: string | null): boolean {
+export function changeFolders(repo: Repo, args: string[], removedFolders: string[]): boolean {
   const before = singleFiles(repo);
   if (!runVisible(repo, ["git", "sparse-checkout", ...args])) return false;
   if (before.length === 0) return true;
@@ -64,17 +65,29 @@ export function changeFolders(repo: Repo, args: string[], removedFolder: string 
   const wanted = new Set(before);
   const missing: string[] = [];
   for (const file of parseIndex(output)) {
-    const removed = removedFolder !== null && isInside(file.path, removedFolder);
+    const removed = coveringFolder(removedFolders, file.path) !== null;
     // Only the files which git has removed are written again, so that no local change is overwritten.
     if (!file.checkedOut && !removed && wanted.has(file.path)) missing.push(file.path);
   }
   return checkOutFiles(repo, missing);
 }
 
-export function checkOut(repo: Repo, node: TreeNode): boolean {
-  if (node.filesCheckedOut === node.files) return true;
-  if (!node.children) return checkOutFiles(repo, [node.path]);
-  return changeFolders(repo, ["add", node.path], null);
+export function pathsOf(nodes: TreeNode[]): string[] {
+  const paths: string[] = [];
+  for (const node of nodes) paths.push(node.path);
+  return paths;
+}
+
+/** Check out folders and single files. The folders are added to the list in one command. */
+export function checkOut(repo: Repo, nodes: TreeNode[]): boolean {
+  const folders: TreeNode[] = [];
+  const files: TreeNode[] = [];
+  for (const node of nodes) {
+    if (node.filesCheckedOut === node.files) continue;
+    (node.children ? folders : files).push(node);
+  }
+  if (folders.length > 0 && !changeFolders(repo, ["add", ...pathsOf(folders)], [])) return false;
+  return checkOutFiles(repo, pathsOf(files));
 }
 
 /** Explain why a path cannot be removed from the checkout, or return null when it can. */
@@ -97,38 +110,53 @@ export function hasLocalChanges(repo: Repo, path: string): boolean {
   return result.exitCode !== 0;
 }
 
-/** Remove a single file from the work tree, and tell git that its absence is intended. */
-export function uncheckFile(repo: Repo, node: TreeNode): boolean {
-  if (hasLocalChanges(repo, node.path)) {
-    process.stdout.write("\nThe file has changes which are not committed, so it was left in place.\n");
-    return false;
-  }
-  if (!drop(repo, node)) return false;
-  if (!runVisible(repo, ["git", "update-index", "--skip-worktree", "--", node.path])) return false;
-  unlinkSync(join(repo.workTree, node.path));
+/** git-annex refuses to drop content when it cannot confirm that another copy exists. */
+export function drop(repo: Repo, nodes: TreeNode[]): boolean {
+  return runVisible(repo, ["git", "annex", "drop", "--", ...pathsOf(nodes)]);
+}
+
+/** Remove single files from the work tree, and tell git that their absence is intended. */
+export function uncheckFiles(repo: Repo, files: TreeNode[]): boolean {
+  if (files.length === 0) return true;
+  if (!runVisible(repo, ["git", "update-index", "--skip-worktree", "--", ...pathsOf(files)])) return false;
+  for (const file of files) unlinkSync(join(repo.workTree, file.path));
   return true;
 }
 
 /**
- * Remove a path from the checkout. We drop its content first, because the content would otherwise
- * keep using disk space without being visible. When git-annex refuses to drop, we change nothing.
+ * Remove paths from the checkout. We drop their content first, because the content would otherwise
+ * keep using disk space without being visible. When git-annex refuses to drop, we remove nothing.
  */
-export function uncheck(repo: Repo, node: TreeNode): boolean {
-  if (!node.children) return uncheckFile(repo, node);
-  if (!drop(repo, node)) return false;
+export function uncheck(repo: Repo, nodes: TreeNode[]): boolean {
+  const folders: TreeNode[] = [];
+  const files: TreeNode[] = [];
+  for (const node of nodes) (node.children ? folders : files).push(node);
+  for (const file of files) {
+    if (hasLocalChanges(repo, file.path)) {
+      report(`\n"${file.path}" has changes which are not committed, so nothing was removed.\n`);
+      return false;
+    }
+  }
+  if (!drop(repo, nodes) || !uncheckFiles(repo, files)) return false;
+  if (folders.length === 0) return true;
+  const removed = pathsOf(folders);
   const remaining: string[] = [];
   for (const folder of sparseFolders(repo)) {
-    if (!isInside(folder, node.path)) remaining.push(folder);
+    if (coveringFolder(removed, folder) === null) remaining.push(folder);
   }
-  return changeFolders(repo, ["set", ...remaining], node.path);
+  return changeFolders(repo, ["set", ...remaining], removed);
 }
 
-/** Check out the path when needed, and then download its content. */
-export function pull(repo: Repo, node: TreeNode): boolean {
-  return checkOut(repo, node) && runVisible(repo, ["git", "annex", "get", "--", node.path]);
-}
-
-/** git-annex refuses to drop content when it cannot confirm that another copy exists. */
-export function drop(repo: Repo, node: TreeNode): boolean {
-  return runVisible(repo, ["git", "annex", "drop", "--", node.path]);
+/**
+ * Merge the latest history of the server, and download the content of every file which is checked
+ * out. A conflict is left for the user to resolve, instead of keeping both versions under new names.
+ */
+export function pull(repo: Repo): boolean {
+  const succeeded = runVisible(repo, ["git", "annex", "pull", "--no-resolvemerge", "origin"]);
+  // Git-annex can report success although nothing was merged, so we check it ourselves.
+  if (commitsBehind(repo) > 0) {
+    report("\nThe changes of the server were not merged. The output above says why.\n");
+    return false;
+  }
+  return succeeded;
 }

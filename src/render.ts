@@ -8,7 +8,7 @@ import type { Context } from "./main";
 export const hint = "? shortcuts   q quit";
 
 /** We use the basic terminal colours, so that they follow the theme of the terminal. */
-export const colors = { green: "32", yellow: "33", blue: "34;1", grey: "90" };
+export const colors = { green: "32", yellow: "33", blue: "34;1", grey: "90", message: "33;1" };
 
 export function paint(text: string, color: string): string {
   return `\x1b[${color}m${text}\x1b[0m`;
@@ -49,6 +49,20 @@ export function storedLabel(node: TreeNode): string {
 
 export const storedColors: Record<string, string> = { git: "35", annex: "36", mixed: "33" };
 
+/** A "+" means that there is more than the known size, and "?" that nothing is known. */
+export function serverSize(node: TreeNode): string {
+  if (!node.serverUnknownSize) return formatSize(node.bytes);
+  return node.bytes > 0 ? `${formatSize(node.bytes)}+` : "?";
+}
+
+/** The mark which follows the name of a file or folder which differs on the server. */
+export function incomingMark(node: TreeNode): string {
+  if (node.children && node.incomingCount > 0) return `  ↓${node.incomingCount}`;
+  if (node.incoming) return `  ↓ ${node.incoming}`;
+  // A row which only exists on the server has to be pulled before it can be checked out.
+  return node.onlyOnServer ? "  new" : "";
+}
+
 /** Cut or pad a text to a given number of characters, after removing control characters. */
 export function fit(text: string, width: number): string {
   const characters = [...text.replace(/[\x00-\x1f\x7f]/g, "?").normalize("NFC")];
@@ -72,21 +86,36 @@ export function formatHeader(context: Context, width: number): string {
 export function formatRow(context: Context, node: TreeNode, width: number, selected: boolean): string {
   const depth = node.path.split("/").length - 1;
   const arrow = node.children ? (context.expanded.has(node.path) ? "▾ " : "▸ ") : "  ";
-  const label = "  ".repeat(depth) + arrow + node.name + (node.children ? "/" : "");
-  const name = fit(label, nameColumnWidth(width));
+  const marked = context.selection.has(node.path);
+  const label = (marked ? "▌" : " ") + "  ".repeat(depth) + arrow + node.name + (node.children ? "/" : "");
+  // The mark keeps its room at the end of the column, and a long name is cut before it.
+  const mark = incomingMark(node);
+  const columnWidth = nameColumnWidth(width);
+  const labelWidth = Math.min([...label].length, columnWidth - [...mark].length);
+  const name = fit(label, labelWidth);
+  const tail = fit(mark, columnWidth - labelWidth);
   const size = formatSize(node.bytes).padStart(8);
   const stored = storedLabel(node).padEnd(6);
   const here = hereMark(node);
   const checkedOut = checkedOutLabel(node).padEnd(11);
-  if (selected) return `\x1b[7m${name} ${size}  ${stored}  ${here}     ${checkedOut}\x1b[0m`;
+  if (node.onlyOnServer) {
+    // None of such a row is on this Mac yet, and its mark says why.
+    const stored = node.serverAnnexed === 0 ? "git" : node.serverAnnexed === node.serverFiles ? "annex" : "mixed";
+    const known = serverSize(node);
+    const rest = ` ${known.padStart(8)}  ${stored.padEnd(6)}  ○     ${"no".padEnd(11)}`;
+    if (selected) return `\x1b[7m${name}${tail}${rest}\x1b[0m`;
+    const color = marked ? "35;1" : node.children ? colors.blue : "0";
+    return `${paint(name, color)}${paint(tail, colors.yellow)}${rest}`;
+  }
+  if (selected) return `\x1b[7m${name}${tail} ${size}  ${stored}  ${here}     ${checkedOut}\x1b[0m`;
 
-  // A folder is blue, and a file which is not checked out is grey.
-  let nameColor = node.filesCheckedOut === 0 ? colors.grey : "0";
-  if (node.children) nameColor = colors.blue;
+  // Only folders and selected rows are coloured. The other columns already tell the state of a row.
+  let nameColor = node.children ? colors.blue : "0";
+  if (marked) nameColor = "35;1";
   const paintedHere = paint(here, stateColor(node.filesHere, node.files));
   const paintedCheckedOut = paint(checkedOut, stateColor(node.filesCheckedOut, node.files));
   const paintedStored = paint(stored, storedColors[storedLabel(node)]!);
-  return `${paint(name, nameColor)} ${size}  ${paintedStored}  ${paintedHere}     ${paintedCheckedOut}`;
+  return `${paint(name, nameColor)}${paint(tail, colors.yellow)} ${size}  ${paintedStored}  ${paintedHere}     ${paintedCheckedOut}`;
 }
 
 export function formatLegend(): string {
@@ -132,9 +161,32 @@ export function formatList(context: Context, width: number, height: number): str
   return lines;
 }
 
+/** The log takes the whole screen, and its long lines are folded so that nothing is cut. */
+export function renderLog(context: Context, width: number): void {
+  const height = Math.max(1, (process.stdout.rows || 24) - 2);
+  const lines = [`\x1b[1m${fit("Log of the commands", width)}\x1b[0m`];
+  for (let index = context.logTop; lines.length <= height; index++) {
+    const text = context.logLines[index];
+    if (text === undefined) {
+      lines.push("");
+      continue;
+    }
+    const color = text.startsWith("$ ") ? colors.yellow : "0";
+    for (let start = 0; start === 0 || start < text.length; start += width) {
+      if (lines.length <= height) lines.push(paint(fit(text.slice(start, start + width), width), color));
+    }
+  }
+  lines.push(`\x1b[2m${fit("j/k scroll   PgUp/PgDn page   g/G start/end   q close", width)}\x1b[0m`);
+  process.stdout.write("\x1b[H" + lines.join("\x1b[K\n") + "\x1b[K\x1b[J");
+}
+
 export function render(context: Context): void {
   // Some terminals hide part of the last column, for example behind a scroll bar, so we leave it empty.
   const width = (process.stdout.columns || 80) - 1;
+  if (context.showLog) {
+    renderLog(context, width);
+    return;
+  }
   const height = Math.max(1, (process.stdout.rows || 24) - 5);
   scroll(context, height);
   const side = context.showDetails ? panelWidth(width) : 0;
@@ -148,7 +200,10 @@ export function render(context: Context): void {
   }
   lines.push(formatLegend());
   lines.push(fit("stored: annex content is transferred separately   checked out: in your home folder", width));
-  lines.push(fit(context.message, width));
+  const count = context.selection.size;
+  const status = count > 0 ? `${count} selected (u clears)` : context.server;
+  // Messages are painted, so that they are not mistaken for a part of the legend above them.
+  lines.push(paint(fit(context.message || status, width), colors.message));
   lines.push(`\x1b[2m${fit(hint, width)}\x1b[0m`);
   let output = "\x1b[H" + lines.join("\x1b[K\n") + "\x1b[K\x1b[J";
   const rows = process.stdout.rows || 24;

@@ -16,6 +16,15 @@ export class TreeNode {
   bytes = 0;
   /** The annex key of a file, or null for a folder and for a file which is stored in plain git. */
   key: string | null = null;
+  /** How the server differs for this file, and how many files differ below this folder. */
+  incoming: "new" | "changed" | "deleted" | null = null;
+  incomingCount = 0;
+  /** True for a row which stands for something that this Mac does not have yet. */
+  onlyOnServer = false;
+  /** For such a row, the number of files and of annexed files, and whether a size is unknown. */
+  serverFiles = 0;
+  serverAnnexed = 0;
+  serverUnknownSize = false;
 
   constructor(name: string, path: string, parent: TreeNode | null, isFolder: boolean) {
     this.name = name;
@@ -210,5 +219,15 @@ export function collectRows(node: TreeNode, expanded: Set<string>, rows: TreeNod
   for (const child of sortedChildren(node)) {
     rows.push(child);
     if (child.children && expanded.has(child.path)) collectRows(child, expanded, rows);
+  }
+}
+
+/** Count the files which are checked out without their content, and add up their size. */
+export function addMissing(node: TreeNode, missing: { files: number; bytes: number }): void {
+  if (node.children) {
+    for (const child of node.children.values()) addMissing(child, missing);
+  } else if (node.filesCheckedOut > node.filesHere) {
+    missing.files += 1;
+    missing.bytes += node.bytes;
   }
 }
