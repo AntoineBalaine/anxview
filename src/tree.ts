@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { readGit, type Repo } from "./git";
-import { readBlobs } from "./locations";
+import { groupsOf, readGit, type Repo } from "./git";
+import { decodeKey, readBlobs } from "./locations";
 
 /** A file or a folder of the tank. The counters of a folder summarise all the files below it. */
 export class TreeNode {
@@ -43,10 +43,10 @@ export class TrackedFile {
   sha = "";
   checkedOut = false;
   here = false;
-  /** The size of the blob of a file which is stored in git and is not checked out. */
+  /** For a regular file, the size of its blob in the index. */
   blobBytes = 0;
-  /** The text of that blob, when it is small enough to be a pointer to annexed content. */
-  smallBlob = "";
+  /** The text of that blob when it is a pointer to annexed content, and else an empty text. */
+  pointer = "";
   bytes = 0;
   key: string | null = null;
 }
@@ -72,17 +72,25 @@ export function parseIndex(output: string): TrackedFile[] {
   return files;
 }
 
-/** Return the key named by a link or pointer, or null when it does not lead to annexed content. */
-export function annexKey(linkTarget: string): string | null {
-  if (!linkTarget.includes("annex/objects/")) return null;
-  return linkTarget.slice(linkTarget.lastIndexOf("/") + 1);
+export const pointerStart = "/annex/objects/";
+
+/**
+ * Return the key named by a link or pointer, or null when the text does not lead to annexed content.
+ * Because an ordinary text can mention the folder of the annex, we only accept the two exact forms: a
+ * pointer starts with that folder, and a link ends with the key twice, as a folder and as a file.
+ */
+export function annexKey(text: string): string | null {
+  if (text.startsWith(pointerStart)) return decodeKey(text.slice(pointerStart.length).split("\n")[0]!.trim());
+  const match = /(?:^|\/)annex\/objects\/(?:[^\n]*\/)?([^/\n]+)\/\1$/.exec(text);
+  return match ? decodeKey(match[1]!) : null;
 }
 
 /** Return the size recorded in a git-annex key, or null when the text is not a link to annexed content. */
 export function annexSize(linkTarget: string): number | null {
   const key = annexKey(linkTarget);
   if (key === null) return null;
-  const match = /-s(\d+)-/.exec(key);
+  // The name follows the first "--", and it may contain anything, so we only search before it.
+  const match = /-s(\d+)/.exec(key.slice(0, Math.max(0, key.indexOf("--"))));
   return match ? Number(match[1]) : 0;
 }
 
@@ -105,59 +113,86 @@ export function readPointer(path: string): string | null {
   const length = readSync(descriptor, buffer, 0, buffer.length, 0);
   closeSync(descriptor);
   const text = buffer.toString("utf8", 0, length);
-  return text.startsWith("/annex/objects/") ? text.trim() : null;
+  return text.startsWith(pointerStart) ? text.trim() : null;
 }
 
 /**
- * A file which is not checked out has no file on disk to look at. We read its size from git, and we
- * read the small blobs, because one of them may be the pointer of an unlocked annexed file.
+ * Read the blobs of the regular files, because one of them may be the pointer of an unlocked annexed
+ * file. The disk cannot tell, since such a file looks like any other once its content is there.
  */
-export function readSkippedBlobs(repo: Repo, files: TrackedFile[]): void {
-  const skipped: TrackedFile[] = [];
+export function readPointers(repo: Repo, files: TrackedFile[]): void {
+  const regular: TrackedFile[] = [];
+  const unread = new Set<string>();
   for (const file of files) {
-    if (!file.checkedOut && file.mode !== "120000") skipped.push(file);
+    if (file.mode === "120000") continue;
+    regular.push(file);
+    if (!repo.blobs.has(file.sha)) unread.add(file.sha);
   }
-  if (skipped.length === 0) return;
-  const input = Buffer.from(skipped.map(shaOf).join("\n") + "\n");
+  if (unread.size > 0) rememberBlobs(repo, [...unread]);
+  for (const file of regular) {
+    const blob = repo.blobs.get(file.sha);
+    file.blobBytes = blob?.bytes ?? 0;
+    file.pointer = blob?.pointer ?? "";
+  }
+}
+
+/** A blob which is not stored locally is left out, so that it is asked for again next time. */
+export function rememberBlobs(repo: Repo, shas: string[]): void {
+  const input = Buffer.from(shas.join("\n") + "\n");
   const headers = readGit(repo, ["cat-file", "--batch-check"], input).toString("utf8").split("\n");
   const small = new Set<string>();
-  for (let index = 0; index < skipped.length; index++) {
+  for (let index = 0; index < shas.length; index++) {
     const [sha, type, size] = headers[index]!.split(" ");
     if (type !== "blob") continue;
-    skipped[index]!.blobBytes = Number(size);
+    repo.blobs.set(sha!, { bytes: Number(size), pointer: "" });
     if (Number(size) < 32768) small.add(sha!);
   }
-  const blobs = readBlobs(repo, small);
-  for (const file of skipped) file.smallBlob = blobs.get(file.sha) ?? "";
+  if (small.size === 0) return;
+  for (const [sha, text] of readBlobs(repo, small)) {
+    if (text.startsWith(pointerStart)) repo.blobs.get(sha)!.pointer = text.trim();
+  }
 }
 
-export function shaOf(file: TrackedFile): string {
-  return file.sha;
+/** Read the tracked files, or only the given ones, with the key and the size which the index gives them. */
+export function readIndex(repo: Repo, paths: string[] | null = null): TrackedFile[] {
+  const args = ["--literal-pathspecs", "ls-files", "--stage", "-t", "-z"];
+  let listing = "";
+  if (paths === null) listing = readGit(repo, args).toString("utf8");
+  else for (const group of groupsOf(paths)) listing += readGit(repo, [...args, "--", ...group]).toString("utf8");
+  const files = parseIndex(listing);
+  const targets = readLinkTargets(repo, files);
+  readPointers(repo, files);
+  for (const file of files) {
+    const text = file.mode === "120000" ? (targets.get(file.sha) ?? "") : file.pointer;
+    file.key = annexKey(text);
+    file.bytes = file.key === null ? file.blobBytes : (annexSize(text) ?? 0);
+  }
+  return files;
 }
 
-/** Fill in the size of a file and whether its content is on this machine. */
-export function inspectFile(repo: Repo, file: TrackedFile, targets: Map<string, string>): void {
+/** Return the paths, among the given ones, which the index stores in the annex. */
+export function annexedPaths(repo: Repo, paths: string[]): string[] {
+  const annexed: string[] = [];
+  for (const file of readIndex(repo, paths)) {
+    if (file.key !== null) annexed.push(file.path);
+  }
+  return annexed;
+}
+
+/** Look at the disk, to learn whether the content of a file is on this machine, and its real size. */
+export function inspectFile(repo: Repo, file: TrackedFile): void {
   const fullPath = join(repo.workTree, file.path);
+  // The existence test follows a link, so it fails when the annexed content is absent.
+  if (!file.checkedOut || !existsSync(fullPath)) return;
   if (file.mode === "120000") {
-    const target = targets.get(file.sha) ?? "";
-    const size = annexSize(target);
-    file.key = annexKey(target);
-    file.bytes = size ?? 0;
-    // The existence test follows the link, so it fails when the annexed content is absent.
-    file.here = file.checkedOut && existsSync(fullPath);
+    file.here = true;
     return;
   }
-  if (!file.checkedOut) {
-    const isPointer = file.smallBlob.startsWith("/annex/objects/");
-    file.key = isPointer ? annexKey(file.smallBlob.trim()) : null;
-    file.bytes = isPointer ? (annexSize(file.smallBlob.trim()) ?? 0) : file.blobBytes;
-    return;
-  }
-  if (!existsSync(fullPath)) return;
   const stats = statSync(fullPath);
   file.here = true;
   file.bytes = stats.size;
   if (stats.isFile() && stats.size < 32768) {
+    // A file on disk which is only a pointer stands for content which is not here.
     const pointer = readPointer(fullPath);
     if (pointer !== null) {
       file.here = false;
@@ -196,13 +231,9 @@ export function countFile(node: TreeNode, file: TrackedFile): void {
 
 /** Build the tree of all tracked files. This only reads the repository. */
 export function loadTree(repo: Repo): TreeNode {
-  const output = readGit(repo, ["ls-files", "--stage", "-t", "-z"]).toString("utf8");
-  const files = parseIndex(output);
-  const targets = readLinkTargets(repo, files);
-  readSkippedBlobs(repo, files);
   const root = new TreeNode("", "", null, true);
-  for (const file of files) {
-    inspectFile(repo, file, targets);
+  for (const file of readIndex(repo)) {
+    inspectFile(repo, file);
     insertFile(root, file);
   }
   return root;

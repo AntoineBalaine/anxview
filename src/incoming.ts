@@ -1,4 +1,4 @@
-import { includedByCone, sparseFolders } from "./actions";
+import { includedByCone, isSparse, sparseFolders } from "./actions";
 import { actionEnvironment, readEnvironment, readGit, type Repo } from "./git";
 import { readBlobs } from "./locations";
 import { findNode } from "./selection";
@@ -41,7 +41,7 @@ export function describeNewFiles(repo: Repo, files: IncomingFile[]): void {
   }
   const blobs = readBlobs(repo, small);
   for (const file of files) {
-    const size = annexSize((blobs.get(file.sha) ?? "").trim());
+    const size = annexSize(blobs.get(file.sha) ?? "");
     if (size === null) continue;
     file.annexed = true;
     file.bytes = size;
@@ -64,12 +64,13 @@ export function incomingChanges(repo: Repo): Map<string, IncomingFile> {
   // Each change is made of two fields, ":OLDMODE NEWMODE OLDSHA NEWSHA STATUS" and then the path.
   const fields = result.stdout.toString("utf8").split("\0");
   const added: IncomingFile[] = [];
-  const folders = sparseFolders(repo);
+  // Without a sparse checkout, a pull changes every file.
+  const folders = isSparse(repo) ? sparseFolders(repo) : null;
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [, mode, , sha, status] = fields[index]!.split(" ");
     const change = status === "A" ? "new" : status === "D" ? "deleted" : "changed";
     const file = new IncomingFile(change, mode!, sha!);
-    file.included = includedByCone(folders, fields[index + 1]!);
+    file.included = folders === null || includedByCone(folders, fields[index + 1]!);
     changes.set(fields[index + 1]!, file);
     if (change === "new") added.push(file);
   }
@@ -116,6 +117,8 @@ export function concernsCheckout(root: TreeNode, path: string, file: IncomingFil
 export function applyIncoming(root: TreeNode, changes: Map<string, IncomingFile>): void {
   clearIncoming(root);
   for (const [path, incoming] of changes) {
+    // A file which was deleted on both sides needs no row.
+    if (incoming.change === "deleted" && findNode(root, path) === null) continue;
     const names = path.split("/");
     const relevant = concernsCheckout(root, path, incoming);
     let node = root;

@@ -29,6 +29,7 @@ export function lfCommands(): string[] {
 
 /** Open lf in a folder, and wait for the user to quit it. */
 export function openLf(repo: Repo, folder: string): boolean {
+  if (Bun.which("lf") === null) return false;
   const args = ["lf"];
   for (const command of lfCommands()) args.push("-command", command);
   args.push(folder);

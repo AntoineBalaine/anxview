@@ -80,11 +80,26 @@ export function rowMark(node: TreeNode): string {
   return (local ? ` ${local}` : "") + incomingMark(node);
 }
 
-/** Cut or pad a text to a given number of characters, after removing control characters. */
+/** Splits a text into the characters which a reader sees, such as an emoji made of several codes. */
+export const segmenter = new Intl.Segmenter();
+
+/** Return the start of a text which takes at most `width` columns. Some characters take two of them. */
+export function cutColumns(text: string, width: number): string {
+  let used = 0;
+  let kept = "";
+  for (const { segment } of segmenter.segment(text)) {
+    used += Bun.stringWidth(segment);
+    if (used > width) break;
+    kept += segment;
+  }
+  return kept;
+}
+
+/** Cut or pad a text to a given number of columns, after removing control characters. */
 export function fit(text: string, width: number): string {
-  const characters = [...text.replace(/[\x00-\x1f\x7f]/g, "?").normalize("NFC")];
-  if (characters.length > width) return characters.slice(0, Math.max(0, width - 1)).join("") + "…";
-  return characters.join("") + " ".repeat(width - characters.length);
+  let fitted = text.replace(/[\x00-\x1f\x7f]/g, "?").normalize("NFC");
+  if (Bun.stringWidth(fitted) > width) fitted = cutColumns(fitted, width - 1) + "…";
+  return fitted + " ".repeat(Math.max(0, width - Bun.stringWidth(fitted)));
 }
 
 /** The name column takes the width which the three other columns leave free. */
@@ -108,7 +123,7 @@ export function formatRow(context: Context, node: TreeNode, width: number, selec
   // The mark keeps its room at the end of the column, and a long name is cut before it.
   const mark = rowMark(node);
   const columnWidth = nameColumnWidth(width);
-  const labelWidth = Math.min([...label].length, columnWidth - [...mark].length);
+  const labelWidth = Math.min(Bun.stringWidth(label), columnWidth - Bun.stringWidth(mark));
   const name = fit(label, labelWidth);
   const tail = fit(mark, columnWidth - labelWidth);
   const size = formatSize(node.bytes).padStart(8);
@@ -177,28 +192,25 @@ export function formatList(context: Context, width: number, height: number): str
   return lines;
 }
 
-/** The log takes the whole screen, and its long lines are folded so that nothing is cut. */
+/** The log takes the whole screen. Its long lines were folded before, so that nothing is cut. */
 export function renderLog(context: Context, width: number): void {
   const height = Math.max(1, (process.stdout.rows || 24) - 2);
   const lines = [`\x1b[1m${fit("Log of the commands", width)}\x1b[0m`];
-  for (let index = context.logTop; lines.length <= height; index++) {
-    const text = context.logLines[index];
-    if (text === undefined) {
-      lines.push("");
-      continue;
-    }
-    const color = text.startsWith("$ ") ? colors.yellow : "0";
-    for (let start = 0; start === 0 || start < text.length; start += width) {
-      if (lines.length <= height) lines.push(paint(fit(text.slice(start, start + width), width), color));
-    }
+  for (let index = context.logTop; index < context.logTop + height; index++) {
+    const line = context.logLines[index];
+    lines.push(line ? paint(fit(line.text, width), line.color) : "");
   }
   lines.push(`\x1b[2m${fit("j/k scroll   PgUp/PgDn page   g/G start/end   q close", width)}\x1b[0m`);
   process.stdout.write("\x1b[H" + lines.join("\x1b[K\n") + "\x1b[K\x1b[J");
 }
 
+/** Some terminals hide part of the last column, for example behind a scroll bar, so we leave it empty. */
+export function screenWidth(): number {
+  return (process.stdout.columns || 80) - 1;
+}
+
 export function render(context: Context): void {
-  // Some terminals hide part of the last column, for example behind a scroll bar, so we leave it empty.
-  const width = (process.stdout.columns || 80) - 1;
+  const width = screenWidth();
   if (context.showLog) {
     renderLog(context, width);
     return;

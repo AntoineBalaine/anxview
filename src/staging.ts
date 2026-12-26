@@ -15,7 +15,11 @@ export function addAgain(context: Context, paths: string[]): string | null {
 export function stagePaths(context: Context, paths: string[]): string | null {
   const untracked: string[] = [];
   const tracked: string[] = [];
-  for (const path of paths) (context.unadded.has(path) ? untracked : tracked).push(path);
+  for (const path of paths) {
+    if (context.unadded.has(path)) untracked.push(path);
+    // Git refuses a path which has nothing left to stage, such as a deletion which is staged already.
+    else if (context.changes.modified.has(path)) tracked.push(path);
+  }
   if (tracked.length > 0) {
     const error = stage(context.repo, tracked);
     if (error !== null) return error;

@@ -1,6 +1,7 @@
-import { join, relative } from "node:path";
-import { output } from "./changes";
-import { Repo } from "./git";
+import { relative } from "node:path";
+import { conflictCodes, parentFolder } from "./changes";
+import { output, Repo } from "./git";
+import { projectOf, untrackedFiles } from "./projects";
 import { addedStorage, addFiles, isNewlyAdded, plannedStorage, switchStorage, unaddFiles, type Storage } from "./storage";
 
 /*
@@ -25,7 +26,7 @@ export function addedPaths(repo: Repo, paths: string[]): string[] {
   const status = output(repo, ["--literal-pathspecs", "status", "-z", "--porcelain=v1", "--no-renames", "--untracked-files=no", "--", ...paths]);
   const added: string[] = [];
   for (const record of records(status)) {
-    if (record.startsWith("A")) added.push(record.slice(3));
+    if (record.startsWith("A") && !conflictCodes.has(record.slice(0, 2))) added.push(record.slice(3));
   }
   return added;
 }
@@ -35,9 +36,13 @@ export function marks(repo: Repo, paths: string[]): Map<string, string> {
   const result = new Map<string, string>();
   const untracked = untrackedPaths(repo, paths);
   const added = addedPaths(repo, paths);
+  // lf shows one folder at a time, so either all the paths are in a project or none is.
+  const isProject = paths.length > 0 && projectOf(repo, parentFolder(paths[0]!)) !== null;
+  const inside = isProject ? untrackedFiles(repo, paths) : [];
+  for (const file of inside) untracked.add(file);
   for (const path of paths) {
-    if (untracked.has(path + "/")) result.set(path, "\x1b[33mnew\x1b[0m");
-    else if (untracked.has(path)) result.set(path, `\x1b[33mnew → ${plannedStorage(repo, path)}\x1b[0m`);
+    if (untracked.has(path + "/") || inside.some(isBelow.bind(null, path))) result.set(path, "\x1b[33mnew\x1b[0m");
+    else if (untracked.has(path)) result.set(path, `\x1b[33mnew → ${plannedStorage(repo, path) ?? "?"}\x1b[0m`);
     else if (added.includes(path)) result.set(path, `\x1b[32madded: ${addedStorage(repo, path)}\x1b[0m`);
     else if (added.some(isBelow.bind(null, path))) result.set(path, "\x1b[32madded\x1b[0m");
   }
@@ -53,13 +58,13 @@ export function isBelow(folder: string, path: string): boolean {
  * storage also applies to what is added and not committed. Committed files are left alone.
  */
 export function addSelection(repo: Repo, paths: string[], storage: Storage | null): string {
-  const untracked = records(output(repo, ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--", ...paths]));
+  const untracked = untrackedFiles(repo, paths);
   const added = storage === null ? [] : addedPaths(repo, paths).filter(isNewlyAdded.bind(null, repo));
   const error =
     addFiles(repo, untracked, storage) ?? (added.length > 0 ? switchStorage(repo, added, storage!) : null);
   if (error !== null) return error;
   const count = untracked.length + added.length;
-  if (count === 0) return "Nothing to add. Committed files are moved with X and T in the viewer.";
+  if (count === 0) return `Nothing to add. Committed files are moved with X and T in the viewer.`;
   return `${storage === null ? "Added" : `Stored in ${storage}:`} ${count} file(s)`;
 }
 
@@ -68,10 +73,10 @@ export function addSelection(repo: Repo, paths: string[], storage: Storage | nul
  * added and not committed. Committed files are left alone.
  */
 export function toggleSelection(repo: Repo, paths: string[]): string {
-  const untracked = records(output(repo, ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--", ...paths]));
+  const untracked = untrackedFiles(repo, paths);
   if (untracked.length > 0) return addSelection(repo, paths, null);
   const added = addedPaths(repo, paths).filter(isNewlyAdded.bind(null, repo));
-  if (added.length === 0) return "This file is committed, so there is nothing to add or un-add.";
+  if (added.length === 0) return `There is nothing to add or un-add here. Conflicts are resolved in lazygit.`;
   return unaddFiles(repo, added) ?? `Un-added ${added.length} file(s)`;
 }
 
@@ -122,7 +127,12 @@ export function run(): void {
   // lf gives the selected files, or else the current one, one on each line.
   const selected = (process.env.fx ?? "").split("\n").filter(Boolean);
   const paths = selected.map(relativeToTree.bind(null, repo));
-  const message = action === "toggle" ? toggleSelection(repo, paths) : addSelection(repo, paths, action!.slice(4) as Storage);
+  let message: string;
+  try {
+    message = action === "toggle" ? toggleSelection(repo, paths) : addSelection(repo, paths, action!.slice(4) as Storage);
+  } catch (error) {
+    message = (error as Error).message.split("\n")[0]!;
+  }
   send("unselect");
   send("reload");
   send(`echo ${quote(message)}`);

@@ -34,9 +34,12 @@ export class Summary {
 }
 
 /** Git-annex escapes a few characters of a key in order to use it as a file name. */
-export function keyFromLogPath(path: string): string {
-  const name = path.slice(path.lastIndexOf("/") + 1, -".log".length);
+export function decodeKey(name: string): string {
   return name.replaceAll("%", "/").replaceAll("&c", ":").replaceAll("&s", "%").replaceAll("&a", "&");
+}
+
+export function keyFromLogPath(path: string): string {
+  return decodeKey(path.slice(path.lastIndexOf("/") + 1, -".log".length));
 }
 
 /**

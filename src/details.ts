@@ -1,5 +1,5 @@
 import type { LocationLog, Summary } from "./locations";
-import { colors, fit, formatSize, paint, serverSize } from "./render";
+import { colors, cutColumns, fit, formatSize, paint, serverSize } from "./render";
 import type { TreeNode } from "./tree";
 
 /** One line of the details panel, before it is padded and painted. */
@@ -16,21 +16,24 @@ export class PanelLine {
 /** Break a text between words, so that no line is wider than the panel. A longer word is cut. */
 export function wrap(text: string, width: number, indent: string, color: string, lines: PanelLine[]): void {
   let current = indent;
-  if (indent.length + text.length <= width) {
+  if (Bun.stringWidth(indent + text) <= width) {
     lines.push(new PanelLine(indent + text, color));
     return;
   }
   for (const word of text.split(" ")) {
     const candidate = current === indent ? current + word : `${current} ${word}`;
-    if (candidate.length <= width) {
+    if (Bun.stringWidth(candidate) <= width) {
       current = candidate;
       continue;
     }
     if (current !== indent) lines.push(new PanelLine(current, color));
     current = indent + word;
-    while (current.length > width) {
-      lines.push(new PanelLine(current.slice(0, width), color));
-      current = indent + current.slice(width);
+    while (Bun.stringWidth(current) > width) {
+      let part = cutColumns(current, width);
+      // A window which is too narrow for one character still has to advance.
+      if (part.length <= indent.length) part = current.slice(0, indent.length + 1);
+      lines.push(new PanelLine(part, color));
+      current = indent + current.slice(part.length);
     }
   }
   lines.push(new PanelLine(current, color));
@@ -110,4 +113,20 @@ export function paintLines(lines: PanelLine[], width: number, height: number): s
     painted.push(paint(fit(line.text, width), line.color));
   }
   return painted;
+}
+
+/** Cut the long lines into pieces which fit on the screen. The pieces of a command keep its colour. */
+export function foldLog(lines: string[], width: number): PanelLine[] {
+  const folded: PanelLine[] = [];
+  for (const line of lines) {
+    const color = line.startsWith("$ ") ? colors.yellow : "0";
+    let rest = line;
+    do {
+      // At least one character is taken, so that a very narrow screen cannot stop the progress.
+      const piece = cutColumns(rest, width) || rest.slice(0, 1);
+      folded.push(new PanelLine(piece, color));
+      rest = rest.slice(piece.length);
+    } while (rest !== "");
+  }
+  return folded;
 }

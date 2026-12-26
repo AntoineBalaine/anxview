@@ -32,7 +32,8 @@ when nothing is selected.
 | `g` | Open lazygit |
 | `q` | Quit |
 
-Every action which changes files asks for confirmation first.
+The actions of this view which change files ask for confirmation first. In the changes view and in `lf`,
+adding, staging and choosing the storage happen at once, because they can be undone in the same place.
 
 Run the tests with `bun test`. They work on a temporary repository.
 
@@ -58,7 +59,11 @@ The name of a file or folder with staged changes is green, or yellow when some a
 ## Adding files
 
 `a` opens `lf` in the folder under the cursor. New files are marked `new → annex` or `new → git`,
-according to the rules of `.gitattributes`. `space` adds a file by those rules, or un-adds it when
+according to the rules of `.gitattributes`, or `new → ?` when the rules need git-annex to look at the
+content. 
+A folder which is a git repository of its own is added like any other. The tank stores its files,
+without its `.git` and without what it ignores, and you can still commit and push from it as before.
+Its files are never replaced with links, even when their content goes to the annex. `space` adds a file by those rules, or un-adds it when
 it is not committed yet. `l` and `Enter` do the same on a file, and open a folder. `X` adds to the
 annex and `T` to plain git. An override writes a line to `.gitattributes`. Your
 `lf` configuration still applies, except that `space`, `Enter`, `X`, `T` and opening a file have these meanings.
@@ -73,4 +78,3 @@ the list as `??` until you quit, and `space` adds it again.
 - Git removes a file which was checked out on its own when `git sparse-checkout` runs outside the viewer.
 - The sizes and marks describe the last committed or staged state of each file.
 - A file which is not checked out is shown as absent, even if its content is still in the annex store.
--

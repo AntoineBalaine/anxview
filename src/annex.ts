@@ -1,8 +1,8 @@
-import { keepStorage, untrackFiles } from "./storage";
-import { appendFileSync, readFileSync } from "node:fs";
+import { addToIndex, keepStorage, restoreAll, untrackFiles, type Storage } from "./storage";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { actionEnvironment, report, runVisible, type Repo } from "./git";
-import type { TreeNode } from "./tree";
+import { actionEnvironment, changedPaths, report, runOnPaths, runVisible, succeeds, type Repo } from "./git";
+import { annexedPaths, type TreeNode } from "./tree";
 
 /** Git-annex leaves hidden files in plain git, so we do not try to move them. */
 export function isHidden(path: string): boolean {
@@ -19,16 +19,6 @@ export function plainFiles(node: TreeNode, found: TreeNode[] = []): TreeNode[] {
   return found;
 }
 
-export function succeeds(repo: Repo, args: string[]): boolean {
-  const result = Bun.spawnSync(["git", "--literal-pathspecs", ...args], {
-    cwd: repo.workTree,
-    env: actionEnvironment(repo),
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  return result.exitCode === 0;
-}
-
 /** Collect the tracked files at or below a node which are stored in the annex. */
 export function annexedFiles(node: TreeNode, found: TreeNode[] = []): TreeNode[] {
   if (node.children) {
@@ -42,15 +32,19 @@ export function annexedFiles(node: TreeNode, found: TreeNode[] = []): TreeNode[]
 /** Explain why the files cannot change their storage, or return null when they can. */
 export function moveProblem(repo: Repo, files: TreeNode[]): string | null {
   if (files.length === 0) return "There is no file to move here.";
+  // A move may write a rule, and it would commit your other edits of that file along with it.
+  const untrackedRules = existsSync(join(repo.workTree, ".gitattributes")) && !succeeds(repo, ["ls-files", "--error-unmatch", ".gitattributes"]);
+  if (untrackedRules || !succeeds(repo, ["diff", "--quiet", "--", ".gitattributes"])) {
+    return "Commit the changes of .gitattributes first.";
+  }
   for (const file of files) {
     if (file.filesCheckedOut === 0 || file.filesHere === 0) return "All these files need to be checked out and pulled first.";
   }
   // The move is committed, so that commit must not pick up anything else.
   if (!succeeds(repo, ["diff", "--cached", "--quiet"])) return "Commit or unstage your staged changes first.";
+  const changed = changedPaths(repo);
   for (const file of files) {
-    if (!succeeds(repo, ["diff", "--quiet", "HEAD", "--", file.path])) {
-      return `Commit the changes of "${file.path}" first.`;
-    }
+    if (changed.has(file.path)) return `Commit the changes of "${file.path}" first.`;
   }
   return null;
 }
@@ -64,14 +58,18 @@ export function nameOfEntries(nodes: TreeNode[]): string {
   return nodes.length === 1 ? nodes[0]!.path : `${nodes.length} entries`;
 }
 
-/** Run a command on many paths, in groups which stay below the length limit of a command line. */
-export function runOnPaths(repo: Repo, command: string[], paths: string[]): boolean {
-  for (let start = 0; start < paths.length; start += 500) {
-    const group = paths.slice(start, start + 500);
-    const shownAs = `${command.join(" ")} <${group.length} paths, starting with ${group[0]}>`;
-    if (!runVisible(repo, [...command, ...group], shownAs)) return false;
-  }
-  return true;
+/** Return the text of `.gitattributes`, or null when there is no such file. */
+export function saveRules(repo: Repo): string | null {
+  const file = join(repo.workTree, ".gitattributes");
+  return existsSync(file) ? readFileSync(file, "utf8") : null;
+}
+
+/** Put `.gitattributes` back as it was before a move, both on disk and in the index. */
+export function restoreRules(repo: Repo, text: string | null): void {
+  const file = join(repo.workTree, ".gitattributes");
+  if (text === null) rmSync(file, { force: true });
+  else writeFileSync(file, text);
+  runVisible(repo, ["git", "reset", "-q", "--", ".gitattributes"]);
 }
 
 /**
@@ -88,15 +86,21 @@ export function moveToAnnex(repo: Repo, nodes: TreeNode[]): boolean {
   }
   const paths = files.map(pathOf);
   const git = ["git", "--literal-pathspecs"];
+  const rules = saveRules(repo);
   const moved =
     runOnPaths(repo, [...git, "rm", "--cached", "--sparse", "-q", "--"], paths) &&
-    runOnPaths(repo, ["git", "annex", "add", "--force-large", "--"], paths) &&
+    addMoved(repo, paths, "annex") &&
     // A line which keeps one of these files in git would move it back when it is edited.
     keepStorage(repo, paths, "annex") === null &&
     runVisible(repo, ["git", "commit", "-q", "-m", `move to annex: ${nameOfEntries(nodes)}`]);
   if (!moved) {
+    // Git-annex has replaced some files with links by now, so their content is put back first.
+    const failed = restoreAll(repo, paths);
+    // The rules come first, because git reads the files through them when it resets the index.
+    restoreRules(repo, rules);
     runOnPaths(repo, [...git, "reset", "-q", "--"], paths);
     report("\nNothing was committed, and git tracks the files as before.\n");
+    for (const path of failed) report(`"${path}" could not be put back, so please check it.\n`);
     return false;
   }
   report("\nThe move is committed on this Mac. Press P to push it to the server.\n");
@@ -127,6 +131,21 @@ export function addPlainGitRules(repo: Repo, paths: string[]): void {
   appendFileSync(file, added);
 }
 
+/** Add the files of a move, and show the error when this fails. */
+export function addMoved(repo: Repo, paths: string[], storage: Storage): boolean {
+  report(`\nAdding ${paths.length} file(s) to ${storage}\n`);
+  const error = addToIndex(repo, paths, storage);
+  if (error !== null) report(`${error}\n`);
+  return error === null;
+}
+
+/** Return true when the index holds the content of all the files, and not a link or a pointer. */
+export function areInGit(repo: Repo, paths: string[]): boolean {
+  const kept = annexedPaths(repo, paths);
+  if (kept.length > 0) report(`\nGit-annex kept ${kept.length} file(s) in the annex, such as "${kept[0]}".\n`);
+  return kept.length === 0;
+}
+
 /**
  * Move the annexed files at or below a node to plain git, and commit the move. The rules
  * must be written first, because git-annex would otherwise take a file back when it is edited.
@@ -134,10 +153,7 @@ export function addPlainGitRules(repo: Repo, paths: string[]): void {
 export function moveToGit(repo: Repo, nodes: TreeNode[]): boolean {
   const files: TreeNode[] = [];
   for (const node of nodes) annexedFiles(node, files);
-  let problem = moveProblem(repo, files);
-  if (problem === null && !succeeds(repo, ["diff", "--quiet", "--", ".gitattributes"])) {
-    problem = "Commit the changes of .gitattributes first.";
-  }
+  const problem = moveProblem(repo, files);
   if (problem !== null) {
     report(`\n${problem}\n`);
     return false;
@@ -145,15 +161,18 @@ export function moveToGit(repo: Repo, nodes: TreeNode[]): boolean {
   const paths = files.map(pathOf);
   const git = ["git", "--literal-pathspecs"];
   report(`\nAdding ${paths.length} rules to .gitattributes\n`);
+  const rules = saveRules(repo);
   addPlainGitRules(repo, paths);
   const moved =
     runVisible(repo, ["git", "add", "--sparse", ".gitattributes"]) &&
     untrackFiles(repo, paths) === null &&
-    runOnPaths(repo, [...git, "-c", "annex.largefiles=nothing", "add", "--sparse", "--"], paths) &&
+    addMoved(repo, paths, "git") &&
+    areInGit(repo, paths) &&
     runVisible(repo, ["git", "commit", "-q", "-m", `move to git: ${nameOfEntries(nodes)}`]);
   if (!moved) {
-    runOnPaths(repo, [...git, "reset", "-q", "--"], [...paths, ".gitattributes"]);
-    runOnPaths(repo, [...git, "checkout", "--ignore-skip-worktree-bits", "--"], [...paths, ".gitattributes"]);
+    restoreRules(repo, rules);
+    runOnPaths(repo, [...git, "reset", "-q", "--"], paths);
+    runOnPaths(repo, [...git, "checkout", "--ignore-skip-worktree-bits", "--"], paths);
     report("\nNothing was committed, and the files are stored as before.\n");
     return false;
   }

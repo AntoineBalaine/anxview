@@ -14,6 +14,8 @@ import type { Context } from "../src/main";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "anxview-add-")));
 const repo = new Repo(join(base, ".git"), base);
+// The commands of the tests must not be written into the real log of the user.
+process.env.ANXVIEW_LOG = join(base, "log");
 const rules = '* annex.largefiles=(include=*.rpp)or(include=*.pdf)\n';
 
 beforeAll(function prepare(): void {
@@ -64,7 +66,7 @@ test("one key adds a folder, and the same key un-adds it", function oneKey() {
   expect(toggleSelection(repo, ["new folder"])).toBe("Added 1 file(s)");
   expect(toggleSelection(repo, ["new folder"])).toBe("Un-added 1 file(s)");
   expect(lstatSync(join(base, "new folder/take.rpp")).isFile()).toBe(true);
-  expect(toggleSelection(repo, [".gitattributes"])).toContain("committed");
+  expect(toggleSelection(repo, [".gitattributes"])).toContain("nothing to add");
 });
 
 test("a new file outside of the sparse checkout can move between annex and git", function outside() {

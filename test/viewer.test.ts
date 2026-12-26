@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitsAhead, moveToAnnex, moveToGit, push } from "../src/annex";
 import { readLog } from "../src/log";
-import { checkOut, drop, pull, sparseFolders, uncheck } from "../src/actions";
+import { checkOut, pull, sparseFolders, uncheck } from "../src/actions";
 import { Repo } from "../src/git";
 import { loadLocations, Summary, summarize } from "../src/locations";
 import { applyIncoming, IncomingFile, incomingChanges } from "../src/incoming";
@@ -67,7 +67,7 @@ test("checking out creates the link without the content", function checksOut() {
 test("pulling checks out and downloads, and dropping removes the content", function pullsAndDrops() {
   expect(download( find("photos/cat.jpg"))).toBe(true);
   expect(find("photos").filesHere).toBe(1);
-  expect(drop(repo, [find("photos")])).toBe(true);
+  shell(client, "git annex drop -q photos");
   expect(find("photos").filesHere).toBe(0);
 });
 

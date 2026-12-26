@@ -3,12 +3,18 @@
  * without changing any file of the work tree. It takes the git directory and the work tree as
  * arguments, and it never asks for a password.
  */
-import { actionEnvironment, readEnvironment, readGit, Repo } from "./git";
+import { actionEnvironment, output, readEnvironment, readGit, Repo } from "./git";
+
+/** Keep the SSH command which the user has configured, and add the options which prevent a question. */
+export function quietSshCommand(repo: Repo): string {
+  const command = process.env.GIT_SSH_COMMAND || output(repo, ["config", "core.sshCommand"]).trim() || "ssh";
+  return `${command} -o BatchMode=yes -o ConnectTimeout=10`;
+}
 
 export function quietEnvironment(repo: Repo): Record<string, string | undefined> {
   return {
     ...actionEnvironment(repo),
-    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10",
+    GIT_SSH_COMMAND: quietSshCommand(repo),
     GIT_TERMINAL_PROMPT: "0",
   };
 }

@@ -1,6 +1,6 @@
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { actionEnvironment, report, runVisible, type Repo } from "./git";
+import { isOnDisk, output, readGit, report, runQuietlyOnPaths, runVisible, type Repo } from "./git";
 import { annexSize, type TreeNode } from "./tree";
 
 /** One line of the changes view: a title, a folder, a changed file or an unpushed commit. */
@@ -32,23 +32,13 @@ export class LocalChanges {
   unpushedPaths: string[] = [];
 }
 
-/** Run a git command which reads, and return its output, or an empty text when it fails. */
-export function output(repo: Repo, args: string[]): string {
-  const result = Bun.spawnSync(["git", "-c", "core.quotePath=false", ...args], {
-    cwd: repo.workTree,
-    env: { ...actionEnvironment(repo), GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
-    stdout: "pipe",
-    stderr: "ignore",
-  });
-  return result.stdout.toString("utf8");
-}
-
 export const conflictCodes = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
 /** Untracked files are left out on purpose, so that drafts stay invisible. */
 export function loadChanges(repo: Repo): LocalChanges {
   const changes = new LocalChanges();
-  const status = output(repo, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no"]);
+  // A failure must not look like a repository without changes, so it is not ignored here.
+  const status = readGit(repo, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no"]).toString("utf8");
   for (const record of status.split("\0")) {
     if (record.length < 4) continue;
     const code = record.slice(0, 2);
@@ -119,6 +109,13 @@ export function addFiles(rows: ChangeRow[], changes: LocalChanges): void {
   }
 }
 
+export function sameRow(left: ChangeRow, right: ChangeRow): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "file") return left.paths[0] === right.paths[0];
+  if (left.kind === "commit") return left.status === right.status;
+  return left.text === right.text;
+}
+
 export function changeRows(changes: LocalChanges): ChangeRow[] {
   const rows: ChangeRow[] = [];
   addFiles(rows, changes);
@@ -131,25 +128,13 @@ export function changeRows(changes: LocalChanges): ChangeRow[] {
   return rows;
 }
 
-/** Run a command which changes the index without leaving the screen, and keep it in the log. */
-export function runQuietly(repo: Repo, args: string[]): string | null {
-  const result = Bun.spawnSync(["git", "--literal-pathspecs", ...args], {
-    cwd: repo.workTree,
-    env: actionEnvironment(repo),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (result.exitCode === 0) return null;
-  return result.stderr.toString().trim().split("\n")[0] ?? "The command failed.";
-}
-
 /** Return null on success, or the error of git. Large files go to the annex as they do in lazygit. */
 export function stage(repo: Repo, paths: string[]): string | null {
-  return runQuietly(repo, ["add", "--sparse", "--", ...paths]);
+  return runQuietlyOnPaths(repo, ["add", "--sparse", "--"], paths);
 }
 
 export function unstage(repo: Repo, paths: string[]): string | null {
-  return runQuietly(repo, ["reset", "-q", "--", ...paths]);
+  return runQuietlyOnPaths(repo, ["reset", "-q", "--"], paths);
 }
 
 /** Commit what is staged, and nothing else. */
@@ -166,7 +151,7 @@ export function versionSize(repo: Repo, version: string): number | null {
   const size = Number(output(repo, ["cat-file", "-s", version]).trim() || "NaN");
   if (Number.isNaN(size)) return null;
   if (size > 32768) return size;
-  return annexSize(output(repo, ["cat-file", "-p", version]).trim()) ?? size;
+  return annexSize(output(repo, ["cat-file", "-p", version])) ?? size;
 }
 
 /** Return the size of the file on disk. An unlocked file without content is only a pointer. */
@@ -180,6 +165,8 @@ export function diskSize(repo: Repo, path: string): number | null {
 
 /** A file which holds a zero byte at its start is not text. */
 export function looksBinary(path: string): boolean {
+  // A link can lead to a folder, which cannot be read as a file.
+  if (!statSync(path).isFile()) return false;
   const buffer = Buffer.alloc(8000);
   const descriptor = openSync(path, "r");
   const length = readSync(descriptor, buffer, 0, buffer.length, 0);
@@ -196,6 +183,9 @@ export function describeSize(size: number | null): string {
  * cannot be compared line by line, only the two sizes are returned.
  */
 export function fileDiff(repo: Repo, staged: boolean, path: string): string[] {
+  if (isOnDisk(repo, path) && lstatSync(join(repo.workTree, path)).isDirectory()) {
+    return ["This is another git repository, and only its current commit is recorded here."];
+  }
   const before = versionSize(repo, staged ? `HEAD:${path}` : `:${path}`);
   const after = staged ? versionSize(repo, `:${path}`) : diskSize(repo, path);
   const sizes = [`before: ${describeSize(before)}`, `after:  ${describeSize(after)}`];

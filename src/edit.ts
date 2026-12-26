@@ -1,7 +1,6 @@
 import { lstatSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { output, runQuietly } from "./changes";
-import { runInteractive, type Repo } from "./git";
+import { output, runInteractive, runQuietly, type Repo } from "./git";
 
 /** Return true for an annexed file which is locked, which git-annex stores as a read-only link. */
 export function isLocked(file: string): boolean {

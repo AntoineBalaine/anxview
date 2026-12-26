@@ -1,13 +1,40 @@
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { actionEnvironment, readGit, report, runVisible, type Repo } from "./git";
+import { changedPaths, isOnDisk, output, readGit, report, runOnPaths, runVisible, type Repo } from "./git";
 import { commitsBehind } from "./incoming";
-import { parseIndex, type TreeNode } from "./tree";
+import { parseIndex, readIndex, type TreeNode } from "./tree";
+
+export const escapes: Record<string, string> = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+
+export function decodeEscape(_match: string, code: string): string {
+  if (/^[0-7]{3}$/.test(code)) return String.fromCharCode(parseInt(code, 8));
+  return escapes[code] ?? code;
+}
+
+/** Git surrounds a name with quotes, and escapes some characters, when the name has special ones. */
+export function unquoteName(name: string): string {
+  if (!name.startsWith('"')) return name;
+  return name.slice(1, -1).replace(/\\([0-7]{3}|.)/g, decodeEscape);
+}
+
+/** Return true when only a part of the repository is checked out. */
+export function isSparse(repo: Repo): boolean {
+  return output(repo, ["config", "--type=bool", "core.sparseCheckout"]).trim() === "true";
+}
 
 /** Return the folders listed in the sparse checkout, which is in cone mode. */
 export function sparseFolders(repo: Repo): string[] {
-  const output = readGit(repo, ["sparse-checkout", "list"]).toString("utf8");
-  return output.split("\n").filter(Boolean);
+  const listing = readGit(repo, ["sparse-checkout", "list"]).toString("utf8");
+  return listing.split("\n").filter(Boolean).map(unquoteName);
+}
+
+/** Return the listed folders which stay when some folders are removed. */
+export function remainingFolders(folders: string[], removed: string[]): string[] {
+  const remaining: string[] = [];
+  for (const folder of folders) {
+    if (coveringFolder(removed, folder) === null) remaining.push(folder);
+  }
+  return remaining;
 }
 
 export function isInside(path: string, folder: string): boolean {
@@ -49,17 +76,17 @@ export function singleFiles(repo: Repo): string[] {
 
 /** Write the files into the work tree without changing the list of folders. */
 export function checkOutFiles(repo: Repo, paths: string[]): boolean {
-  if (paths.length === 0) return true;
-  return runVisible(repo, ["git", "--literal-pathspecs", "checkout", "--ignore-skip-worktree-bits", "--", ...paths]);
+  return runOnPaths(repo, ["git", "--literal-pathspecs", "checkout", "--ignore-skip-worktree-bits", "--"], paths);
 }
 
 /**
  * Change the list of folders. Git removes the files which were checked out one by one when it does
  * so, therefore we put them back, except for the ones below the folders which the user is removing.
  */
-export function changeFolders(repo: Repo, args: string[], removedFolders: string[]): boolean {
+export function changeFolders(repo: Repo, action: "add" | "set", folders: string[], removedFolders: string[]): boolean {
   const before = singleFiles(repo);
-  if (!runVisible(repo, ["git", "sparse-checkout", ...args])) return false;
+  // Git takes a name such as "drafts [old]" for a pattern, and refuses it without "--skip-checks".
+  if (!runVisible(repo, ["git", "sparse-checkout", action, "--skip-checks", ...folders])) return false;
   if (before.length === 0) return true;
   const output = readGit(repo, ["ls-files", "--stage", "-t", "-z"]).toString("utf8");
   const wanted = new Set(before);
@@ -86,7 +113,7 @@ export function checkOut(repo: Repo, nodes: TreeNode[]): boolean {
     if (node.filesCheckedOut === node.files) continue;
     (node.children ? folders : files).push(node);
   }
-  if (folders.length > 0 && !changeFolders(repo, ["add", ...pathsOf(folders)], [])) return false;
+  if (folders.length > 0 && !changeFolders(repo, "add", pathsOf(folders), [])) return false;
   return checkOutFiles(repo, pathsOf(files));
 }
 
@@ -102,49 +129,86 @@ export function uncheckProblem(folders: string[], node: TreeNode): string | null
   return null;
 }
 
-export function hasLocalChanges(repo: Repo, path: string): boolean {
-  const result = Bun.spawnSync(["git", "--literal-pathspecs", "diff", "--quiet", "HEAD", "--", path], {
-    cwd: repo.workTree,
-    env: actionEnvironment(repo),
-  });
-  return result.exitCode !== 0;
+/**
+ * Return the files which leave the checkout when the nodes are removed. These are the files below
+ * them, and also the files which cone mode only kept because they sit above a removed folder.
+ */
+export function leavingFiles(repo: Repo, nodes: TreeNode[]): string[] {
+  const folders = sparseFolders(repo);
+  const removed: string[] = [];
+  const single = new Set<string>();
+  for (const node of nodes) {
+    if (node.children) removed.push(node.path);
+    else single.add(node.path);
+  }
+  const remaining = remainingFolders(folders, removed);
+  const leaving: string[] = [];
+  const output = readGit(repo, ["ls-files", "--stage", "-t", "-z"]).toString("utf8");
+  for (const file of parseIndex(output)) {
+    if (!file.checkedOut) continue;
+    const outOfCone = removed.length > 0 && includedByCone(folders, file.path) && !includedByCone(remaining, file.path);
+    if (single.has(file.path) || coveringFolder(removed, file.path) !== null || outOfCone) leaving.push(file.path);
+  }
+  return leaving;
 }
 
-/** git-annex refuses to drop content when it cannot confirm that another copy exists. */
-export function drop(repo: Repo, nodes: TreeNode[]): boolean {
-  return runVisible(repo, ["git", "annex", "drop", "--", ...pathsOf(nodes)]);
+/**
+ * Return the leaving files whose content can be dropped. Git-annex stores identical files only once,
+ * so we keep the content which is also used by a file that stays checked out.
+ */
+export function droppableFiles(repo: Repo, leaving: string[]): string[] {
+  const gone = new Set(leaving);
+  const files = readIndex(repo);
+  const used = new Set<string>();
+  for (const file of files) {
+    if (file.checkedOut && file.key !== null && !gone.has(file.path)) used.add(file.key);
+  }
+  const droppable: string[] = [];
+  for (const file of files) {
+    if (file.key !== null && gone.has(file.path) && !used.has(file.key)) droppable.push(file.path);
+  }
+  return droppable;
 }
 
 /** Remove single files from the work tree, and tell git that their absence is intended. */
 export function uncheckFiles(repo: Repo, files: TreeNode[]): boolean {
-  if (files.length === 0) return true;
-  if (!runVisible(repo, ["git", "update-index", "--skip-worktree", "--", ...pathsOf(files)])) return false;
+  if (!runOnPaths(repo, ["git", "update-index", "--skip-worktree", "--"], pathsOf(files))) return false;
   for (const file of files) unlinkSync(join(repo.workTree, file.path));
   return true;
 }
 
 /**
- * Remove paths from the checkout. We drop their content first, because the content would otherwise
- * keep using disk space without being visible. When git-annex refuses to drop, we remove nothing.
+ * Remove paths from the checkout. We drop the content of the leaving files first, because it would
+ * otherwise keep using disk space without being visible. When a file has changes which are not
+ * committed, or when git-annex refuses to drop, we remove nothing.
  */
 export function uncheck(repo: Repo, nodes: TreeNode[]): boolean {
-  const folders: TreeNode[] = [];
-  const files: TreeNode[] = [];
-  for (const node of nodes) (node.children ? folders : files).push(node);
-  for (const file of files) {
-    if (hasLocalChanges(repo, file.path)) {
-      report(`\n"${file.path}" has changes which are not committed, so nothing was removed.\n`);
+  const leaving = leavingFiles(repo, nodes);
+  const changed = changedPaths(repo);
+  for (const path of leaving) {
+    if (changed.has(path)) {
+      report(`\n"${path}" has changes which are not committed, so nothing was removed.\n`);
       return false;
     }
   }
-  if (!drop(repo, nodes) || !uncheckFiles(repo, files)) return false;
-  if (folders.length === 0) return true;
-  const removed = pathsOf(folders);
-  const remaining: string[] = [];
-  for (const folder of sparseFolders(repo)) {
-    if (coveringFolder(removed, folder) === null) remaining.push(folder);
+  // Without any path, git-annex would drop everything, but an empty list runs no command at all.
+  if (!runOnPaths(repo, ["git", "annex", "drop", "--"], droppableFiles(repo, leaving))) return false;
+  const folders: TreeNode[] = [];
+  const files: TreeNode[] = [];
+  for (const node of nodes) (node.children ? folders : files).push(node);
+  if (!uncheckFiles(repo, files)) return false;
+  if (folders.length > 0) {
+    const removed = pathsOf(folders);
+    if (!changeFolders(repo, "set", remainingFolders(sparseFolders(repo), removed), removed)) return false;
   }
-  return changeFolders(repo, ["set", ...remaining], removed);
+  // Git can succeed although it has left some files in place, so we look at the disk.
+  for (const path of leaving) {
+    if (isOnDisk(repo, path)) {
+      report(`\n"${path}" is still on the disk. The output above says why.\n`);
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

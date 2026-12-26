@@ -1,20 +1,21 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { output, applyChanges, loadChanges, LocalChanges, type ChangeRow } from "./changes";
+import { applyChanges, loadChanges, LocalChanges, type ChangeRow } from "./changes";
 import { changesKey, messageKey, openChanges, refreshChanges } from "./changesView";
 import { annexedFiles, commitsAhead, moveProblem, push, moveToAnnex, moveToGit, plainFiles } from "./annex";
 import { copyToClipboard } from "./clipboard";
-import { checkOut, pull, sparseFolders, uncheck, uncheckProblem } from "./actions";
-import { Repo, runInteractive } from "./git";
-import { readLog } from "./log";
+import { checkOut, coveringFolder, isSparse, leavingFiles, pathsOf, pull, sparseFolders, uncheck, uncheckProblem } from "./actions";
+import { output, Repo, runInteractive } from "./git";
+import { foldLog, type PanelLine } from "./details";
+import { readLog, writeLog } from "./log";
 import { editFile, editProblem } from "./edit";
 import { openLf } from "./lf";
 import type { Storage } from "./storage";
 import { applyIncoming, incomingChanges } from "./incoming";
 import { loadLocations, type LocationLog, type Summary } from "./locations";
-import { formatSize, render } from "./render";
-import { targets } from "./selection";
+import { formatSize, render, screenWidth } from "./render";
+import { findNode, targets } from "./selection";
 import { addMissing, collectRows, loadTree, TreeNode } from "./tree";
 
 export type Mode = "browse" | "filter" | "confirm" | "pause" | "message";
@@ -42,7 +43,7 @@ export class Context {
   showDetails = true;
   showHelp = false;
   showLog = false;
-  logLines: string[] = [];
+  logLines: PanelLine[] = [];
   logTop = 0;
   showChanges = false;
   changes = new LocalChanges();
@@ -56,6 +57,8 @@ export class Context {
   unadded = new Map<string, Storage>();
   /** What we know about the server, shown when there is no other message. */
   server = "";
+  /** True once we have heard from the server, so that we can say how many files are behind it. */
+  serverKnown = false;
   fetching: ReturnType<typeof startRefresh> | null = null;
   summaries = new Map<TreeNode, Summary>();
 
@@ -83,13 +86,17 @@ export function moveTo(context: Context, node: TreeNode): void {
   if (index >= 0) context.cursor = index;
 }
 
-/** Run the background script, without waiting for it. */
+/**
+ * Run the background script, without waiting for it. It gets a process group of its own, so that we
+ * can also stop the git commands which it starts.
+ */
 export function startRefresh(repo: Repo) {
   const script = join(import.meta.dir, "refresh.ts");
   return Bun.spawn([process.execPath, script, repo.gitDir, repo.workTree], {
     stdin: "ignore",
     stdout: "ignore",
     stderr: "pipe",
+    detached: true,
   });
 }
 
@@ -102,6 +109,10 @@ export function showIncoming(context: Context): void {
   updateRows(context);
   restoreCursor(context, path);
   context.summaries.clear();
+  describeServer(context);
+}
+
+export function describeServer(context: Context): void {
   const count = context.root.incomingCount;
   context.server = count === 0 ? "Everything checked out is up to date." : `${count} checked out files are behind the server.`;
 }
@@ -121,8 +132,13 @@ export async function watchRefresh(context: Context): Promise<void> {
   if (context.fetching !== child) return;
   context.fetching = null;
   if (status === 0) {
-    context.locations = loadLocations(context.repo);
-    showIncoming(context);
+    try {
+      context.locations = loadLocations(context.repo);
+      context.serverKnown = true;
+      showIncoming(context);
+    } catch (error) {
+      showError(context, error);
+    }
   } else {
     const error = (await new Response(child.stderr).text()).trim().split("\n")[0];
     context.server = `Could not reach the server: ${error}`;
@@ -130,11 +146,29 @@ export async function watchRefresh(context: Context): Promise<void> {
   if (context.mode !== "pause") render(context);
 }
 
+/** Return true while a process of the group is running. */
+export function isGroupRunning(group: number): boolean {
+  try {
+    process.kill(-group, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Stop the background script with its git commands, and wait until they have let go of the repository. */
 export function stopRefresh(context: Context): void {
   if (context.fetching === null) return;
-  context.fetching.kill();
+  const group = context.fetching.pid;
   context.fetching = null;
   context.server = "The check of the server was interrupted.";
+  try {
+    process.kill(-group, "SIGTERM");
+  } catch {
+    // The script has just ended on its own, so there is nothing to stop.
+    return;
+  }
+  for (let attempt = 0; attempt < 100 && isGroupRunning(group); attempt++) Bun.sleepSync(20);
 }
 
 /** Read the repository again, while keeping the cursor on the same path. */
@@ -149,6 +183,7 @@ export function reload(context: Context): void {
   }
   context.summaries.clear();
   applyIncoming(context.root, incomingChanges(context.repo));
+  if (context.serverKnown) describeServer(context);
   updateRows(context);
   restoreCursor(context, path);
   // The marks of the local changes belong to the tree which was just read.
@@ -161,10 +196,11 @@ export function reload(context: Context): void {
  * draw what we had before, instead of leaving the screen blank.
  */
 export function returnToScreen(context: Context): void {
+  const message = context.message;
   enterScreen();
   context.message = "Reading the tank…";
   render(context);
-  context.message = "";
+  context.message = message;
   reload(context);
 }
 
@@ -178,11 +214,32 @@ export function leaveScreen(): void {
   process.stdout.write("\x1b[?7h\x1b[?25h\x1b[?1049l");
 }
 
+/**
+ * Show an unexpected error on the screen, and keep its details in the log. The error can happen while
+ * another program has the terminal, so we take the screen back first.
+ */
+export function showError(context: Context, error: unknown): void {
+  const details = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  writeLog(`\nUnexpected error: ${details}\n`);
+  enterScreen();
+  context.mode = "browse";
+  context.message = `Error: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+/** Give the terminal back before the program ends on an error which nothing has handled. */
+export function onFatalError(error: unknown): void {
+  leaveScreen();
+  console.error(error);
+  process.exit(1);
+}
+
 /** Run an action outside of the full screen view, so that the user can read its output. */
 export function perform(context: Context, action: Action, nodes: TreeNode[]): void {
   stopRefresh(context);
   leaveScreen();
   const succeeded = action(context.repo, nodes);
+  // A pull has contacted the server, even when the check at the start could not.
+  if (succeeded && action === pull) context.serverKnown = true;
   // The selection is used up by the action, but it is kept after a failure so that it can be retried.
   if (succeeded && nodes.length > 0) context.selection.clear();
   process.stdout.write(`\n${succeeded ? "Done." : "The command failed."} Press any key to go back.\n`);
@@ -198,9 +255,10 @@ export function ask(context: Context, question: string, action: Action, nodes: T
   context.mode = "confirm";
 }
 
-export function describe(nodes: TreeNode[]): string {
+/** Name the entries, and count their files. The counted files can be more than the named entries hold. */
+export function describe(nodes: TreeNode[], counted = nodes): string {
   const total = { files: 0, bytes: 0 };
-  for (const node of nodes) {
+  for (const node of counted) {
     total.files += node.files;
     total.bytes += node.bytes;
   }
@@ -220,6 +278,21 @@ export function askCheckOut(context: Context, nodes: TreeNode[]): void {
   ask(context, `Check out ${describe(absent)}?`, checkOut, absent);
 }
 
+/** Ask about all the files which leave the checkout, and not only about those of the entries. */
+export function removalQuestion(context: Context, nodes: TreeNode[]): string {
+  const paths = pathsOf(nodes);
+  const leaving: TreeNode[] = [];
+  let outside = 0;
+  for (const path of leavingFiles(context.repo, nodes)) {
+    const node = findNode(context.root, path);
+    if (node) leaving.push(node);
+    if (coveringFolder(paths, path) === null) outside += 1;
+  }
+  const question = `Drop the content of ${describe(nodes, leaving)} and remove it from the checkout?`;
+  if (outside === 0) return question;
+  return `${question} This includes ${outside} file(s) which sit in the folders above, and which git removes too.`;
+}
+
 /** Dropping the content and removing the path from the checkout are done together. */
 export function askRemove(context: Context, nodes: TreeNode[]): void {
   const present: TreeNode[] = [];
@@ -230,6 +303,10 @@ export function askRemove(context: Context, nodes: TreeNode[]): void {
     context.message = "This is not checked out.";
     return;
   }
+  if (!isSparse(context.repo)) {
+    context.message = "Everything is checked out, because this repository has no sparse checkout.";
+    return;
+  }
   const folders = sparseFolders(context.repo);
   for (const node of present) {
     const problem = uncheckProblem(folders, node);
@@ -238,7 +315,7 @@ export function askRemove(context: Context, nodes: TreeNode[]): void {
       return;
     }
   }
-  ask(context, `Drop the content of ${describe(present)} and remove it from the checkout?`, uncheck, present);
+  ask(context, removalQuestion(context, present), uncheck, present);
 }
 
 export function copyPaths(context: Context, nodes: TreeNode[]): void {
@@ -269,8 +346,9 @@ export function closeNode(context: Context, node: TreeNode): void {
 export function openLazygit(context: Context): void {
   stopRefresh(context);
   leaveScreen();
-  runInteractive(context.repo, ["lazygit"]);
+  const error = runInteractive(context.repo, ["lazygit"]);
   returnToScreen(context);
+  if (error !== null) context.message = error;
 }
 
 /** Edit a file outside of the full screen view, and read the repository again afterwards. */
@@ -369,7 +447,7 @@ export function logHeight(): number {
 
 /** Show the end of the log, where the most recent command is. */
 export function openLog(context: Context): void {
-  context.logLines = readLog();
+  context.logLines = foldLog(readLog(), screenWidth());
   context.logTop = Math.max(0, context.logLines.length - logHeight());
   context.showLog = true;
 }
@@ -446,7 +524,7 @@ export function filterKey(context: Context, key: string): void {
   else if (key === "\x1b") {
     context.mode = "browse";
     context.filter = "";
-  } else if (key === "\x7f") context.filter = context.filter.slice(0, -1);
+  } else if (key === "\x7f") context.filter = [...context.filter].slice(0, -1).join("");
   else if (key >= " ") context.filter += key;
   context.message = context.filter || context.mode === "filter" ? `/${context.filter}` : "";
   context.cursor = 0;
@@ -484,7 +562,12 @@ export function handleKey(context: Context, key: string): void {
 
 export function onKey(context: Context, data: Buffer): void {
   for (const key of splitKeys(data.toString("utf8"))) {
-    handleKey(context, key);
+    try {
+      handleKey(context, key);
+    } catch (error) {
+      showError(context, error);
+      break;
+    }
     // The keys which were typed before the output of a command was shown must not close it.
     if ((context.mode as Mode) === "pause") return;
   }
@@ -492,6 +575,11 @@ export function onKey(context: Context, data: Buffer): void {
 }
 
 export function onResize(context: Context): void {
+  // The lines of the log are folded to the width of the screen.
+  if (context.showLog) {
+    context.logLines = foldLog(readLog(), screenWidth());
+    scrollLog(context, 0);
+  }
   if (context.mode !== "pause") render(context);
 }
 
@@ -504,9 +592,15 @@ export function main(): void {
   process.stdout.write("Loading the tank…\n");
   const context = new Context(repo, loadTree(repo), loadLocations(repo));
   updateRows(context);
+  process.on("uncaughtException", onFatalError);
+  process.on("unhandledRejection", onFatalError);
   enterScreen();
   render(context);
-  showIncoming(context);
+  try {
+    showIncoming(context);
+  } catch (error) {
+    showError(context, error);
+  }
   void watchRefresh(context);
   render(context);
   process.stdin.on("data", onKey.bind(null, context));

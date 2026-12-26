@@ -1,4 +1,4 @@
-import { changeRows, commit, loadChanges, applyChanges, rowDiff, stage, type ChangeRow } from "./changes";
+import { changeRows, commit, loadChanges, applyChanges, rowDiff, sameRow, stage, type ChangeRow } from "./changes";
 import { askPush, openEditor, openLazygit, perform, type Context } from "./main";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ export function refreshChanges(context: Context): void {
   context.changeCursor = Math.min(context.changeCursor, Math.max(0, context.changeRows.length - 1));
   for (let index = 0; index < context.changeRows.length; index++) {
     const row = context.changeRows[index]!;
-    if (row.kind === previous?.kind && row.text === previous.text) context.changeCursor = index;
+    if (previous && sameRow(row, previous)) context.changeCursor = index;
   }
   // A title cannot be acted on, so the cursor starts on the row which follows it.
   if (context.changeRows[context.changeCursor]?.kind === "title") context.changeCursor += 1;
