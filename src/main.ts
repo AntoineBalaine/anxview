@@ -1,8 +1,10 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { copyToClipboard } from "./clipboard";
 import { checkOut, coveringFolder, drop, pull, sparseFolders, uncheck, uncheckProblem } from "./actions";
 import { Repo, runVisible } from "./git";
+import { loadLocations, type LocationLog, type Summary } from "./locations";
 import { formatSize, render } from "./render";
 import { collectRows, loadTree, TreeNode } from "./tree";
 
@@ -19,11 +21,17 @@ export class Context {
   top = 0;
   filter = "";
   message = "";
+  question = "";
   mode: Mode = "browse";
   pendingAction: Action | null = null;
   pendingNode: TreeNode | null = null;
+  locations: LocationLog;
+  showDetails = true;
+  showHelp = false;
+  summaries = new Map<TreeNode, Summary>();
 
-  constructor(repo: Repo, root: TreeNode) {
+  constructor(repo: Repo, root: TreeNode, locations: LocationLog) {
+    this.locations = locations;
     this.repo = repo;
     this.root = root;
   }
@@ -50,6 +58,8 @@ export function moveTo(context: Context, node: TreeNode): void {
 export function reload(context: Context): void {
   const path = context.rows[context.cursor]?.path;
   context.root = loadTree(context.repo);
+  context.locations = loadLocations(context.repo);
+  context.summaries.clear();
   updateRows(context);
   for (let index = 0; index < context.rows.length; index++) {
     if (context.rows[index]!.path === path) context.cursor = index;
@@ -77,7 +87,7 @@ export function perform(context: Context, action: Action, node: TreeNode): void 
 }
 
 export function ask(context: Context, question: string, action: Action, node: TreeNode): void {
-  context.message = `${question} (y/n)`;
+  context.question = question;
   context.pendingAction = action;
   context.pendingNode = node;
   context.mode = "confirm";
@@ -89,7 +99,10 @@ export function describe(node: TreeNode): string {
 
 export function toggleCheckOut(context: Context, node: TreeNode): void {
   const folders = sparseFolders(context.repo);
-  if (coveringFolder(folders, node.path) === null) {
+  const covered = coveringFolder(folders, node.path) !== null;
+  // A folder which is only partly checked out is completed, and a single file is toggled.
+  const present = node.children ? covered : node.filesCheckedOut === 1;
+  if (!present) {
     ask(context, `Check out ${describe(node)}?`, checkOut, node);
     return;
   }
@@ -99,6 +112,11 @@ export function toggleCheckOut(context: Context, node: TreeNode): void {
     return;
   }
   ask(context, `Drop the content of ${describe(node)} and remove it from the checkout?`, uncheck, node);
+}
+
+export function copyPath(context: Context, node: TreeNode): void {
+  const path = join(context.repo.workTree, node.path);
+  context.message = copyToClipboard(path) ? `Copied ${path}` : "No clipboard program was found.";
 }
 
 export function openNode(context: Context, node: TreeNode): void {
@@ -129,6 +147,11 @@ export function moveCursor(context: Context, offset: number): void {
   context.cursor = Math.max(0, Math.min(context.cursor + offset, context.rows.length - 1));
 }
 
+/** While the help window is open, the keys must not act on the list which it hides. */
+export function helpKey(context: Context, key: string): void {
+  if (key === "?" || key === "q" || key === "\x1b") context.showHelp = false;
+}
+
 export function browseKey(context: Context, key: string): void {
   const node = context.rows[context.cursor];
   context.message = "";
@@ -138,14 +161,19 @@ export function browseKey(context: Context, key: string): void {
   else if (key === "\x1b[6~" || key === "\x04") moveCursor(context, 15);
   else if (key === "\x1b[5~" || key === "\x15") moveCursor(context, -15);
   else if (key === "/") context.mode = "filter";
+  else if (key === "?") context.showHelp = true;
   else if (key === "\x1b") context.filter = "";
+  else if (node && key === "y") copyPath(context, node);
   else if (key === "r") reload(context);
   else if (key === "g") openLazygit(context);
+  else if (key === "w") context.showDetails = !context.showDetails;
   else if (node && (key === "l" || key === "\r" || key === "\x1b[C")) openNode(context, node);
   else if (node && (key === "h" || key === "\x1b[D")) closeNode(context, node);
   else if (node && key === " ") toggleCheckOut(context, node);
   else if (node && key === "p") ask(context, `Pull ${describe(node)}?`, pull, node);
-  else if (node && key === "d") ask(context, `Drop the content of ${describe(node)}?`, drop, node);
+  else if (node && key === "d" && node.filesAnnexed === 0) {
+    context.message = "This is stored in git, so there is no annexed content to drop. Use space to remove it.";
+  } else if (node && key === "d") ask(context, `Drop the content of ${describe(node)}?`, drop, node);
   if (context.mode === "filter") context.message = `/${context.filter}`;
   else if (key === "\x1b") updateRows(context);
 }
@@ -171,7 +199,8 @@ export function confirmKey(context: Context, key: string): void {
 export function onKey(context: Context, data: Buffer): void {
   const key = data.toString("utf8");
   if (key === "\x03") quit();
-  if (context.mode === "browse") browseKey(context, key);
+  if (context.showHelp) helpKey(context, key);
+  else if (context.mode === "browse") browseKey(context, key);
   else if (context.mode === "filter") filterKey(context, key);
   else if (context.mode === "confirm") confirmKey(context, key);
   else {
@@ -194,7 +223,7 @@ export function main(): void {
   const repo = new Repo(gitDir, workTree);
   if (!process.stdin.isTTY) throw new Error("The viewer needs to run in a terminal.");
   process.stdout.write("Loading the tank…\n");
-  const context = new Context(repo, loadTree(repo));
+  const context = new Context(repo, loadTree(repo), loadLocations(repo));
   updateRows(context);
   enterScreen();
   render(context);

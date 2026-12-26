@@ -1,7 +1,11 @@
+import { formatDetails } from "./details";
+import { overlayHelp } from "./help";
+import { formatQuestion, overlay, questionWidth } from "./modal";
+import { Summary, summarize } from "./locations";
 import type { TreeNode } from "./tree";
 import type { Context } from "./main";
 
-export const help = "j/k move  l/h open/close  space check out  p pull  d drop  / filter  r reload  g lazygit  q quit";
+export const hint = "? shortcuts   q quit";
 
 /** We use the basic terminal colours, so that they follow the theme of the terminal. */
 export const colors = { green: "32", yellow: "33", blue: "34;1", grey: "90" };
@@ -37,6 +41,14 @@ export function checkedOutLabel(node: TreeNode): string {
   return node.filesCheckedOut === node.files ? "yes" : "partly";
 }
 
+/** Say whether git or git-annex holds the content, or both for a folder which has the two kinds. */
+export function storedLabel(node: TreeNode): string {
+  if (node.filesAnnexed === 0) return "git";
+  return node.filesAnnexed === node.files ? "annex" : "mixed";
+}
+
+export const storedColors: Record<string, string> = { git: "35", annex: "36", mixed: "33" };
+
 /** Cut or pad a text to a given number of characters, after removing control characters. */
 export function fit(text: string, width: number): string {
   const characters = [...text.replace(/[\x00-\x1f\x7f]/g, "?").normalize("NFC")];
@@ -46,11 +58,11 @@ export function fit(text: string, width: number): string {
 
 /** The name column takes the width which the three other columns leave free. */
 export function nameColumnWidth(width: number): number {
-  return Math.max(10, width - 28);
+  return Math.max(10, width - 36);
 }
 
 export function formatHeader(context: Context, width: number): string {
-  return fit(`${fit(context.repo.workTree, nameColumnWidth(width))}     size  here  checked out`, width);
+  return fit(`${fit(context.repo.workTree, nameColumnWidth(width))}     size  stored  here  checked out`, width);
 }
 
 /**
@@ -63,16 +75,18 @@ export function formatRow(context: Context, node: TreeNode, width: number, selec
   const label = "  ".repeat(depth) + arrow + node.name + (node.children ? "/" : "");
   const name = fit(label, nameColumnWidth(width));
   const size = formatSize(node.bytes).padStart(8);
+  const stored = storedLabel(node).padEnd(6);
   const here = hereMark(node);
   const checkedOut = checkedOutLabel(node).padEnd(11);
-  if (selected) return `\x1b[7m${name} ${size}  ${here}     ${checkedOut}\x1b[0m`;
+  if (selected) return `\x1b[7m${name} ${size}  ${stored}  ${here}     ${checkedOut}\x1b[0m`;
 
   // A folder is blue, and a file which is not checked out is grey.
   let nameColor = node.filesCheckedOut === 0 ? colors.grey : "0";
   if (node.children) nameColor = colors.blue;
   const paintedHere = paint(here, stateColor(node.filesHere, node.files));
   const paintedCheckedOut = paint(checkedOut, stateColor(node.filesCheckedOut, node.files));
-  return `${paint(name, nameColor)} ${size}  ${paintedHere}     ${paintedCheckedOut}`;
+  const paintedStored = paint(stored, storedColors[storedLabel(node)]!);
+  return `${paint(name, nameColor)} ${size}  ${paintedStored}  ${paintedHere}     ${paintedCheckedOut}`;
 }
 
 export function formatLegend(): string {
@@ -88,23 +102,59 @@ export function scroll(context: Context, height: number): void {
   if (context.cursor >= context.top + height) context.top = context.cursor - height + 1;
 }
 
+/** Summarising a large folder takes long enough to be noticed, so we keep the result. */
+export function summaryOf(context: Context, node: TreeNode): Summary {
+  let summary = context.summaries.get(node);
+  if (!summary) {
+    summary = new Summary();
+    summarize(summary, context.locations, node);
+    context.summaries.set(node, summary);
+  }
+  return summary;
+}
+
+/** Below this width, there is not enough room for both the list and the details panel. */
+export const minimumWidthForPanel = 90;
+
+/** The panel takes a bit more than a third of the screen, as long as the list stays readable. */
+export function panelWidth(width: number): number {
+  if (width < minimumWidthForPanel) return 0;
+  return Math.min(60, Math.max(30, Math.floor(width * 0.36)));
+}
+
+/** Return the header and the visible rows of the list, each of them `width` characters wide. */
+export function formatList(context: Context, width: number, height: number): string[] {
+  const lines = [`\x1b[1m${formatHeader(context, width)}\x1b[0m`];
+  for (let index = context.top; index < context.top + height; index++) {
+    const node = context.rows[index];
+    lines.push(node ? formatRow(context, node, width, index === context.cursor) : " ".repeat(width));
+  }
+  return lines;
+}
+
 export function render(context: Context): void {
   // Some terminals hide part of the last column, for example behind a scroll bar, so we leave it empty.
   const width = (process.stdout.columns || 80) - 1;
   const height = Math.max(1, (process.stdout.rows || 24) - 5);
   scroll(context, height);
-  const lines = [`\x1b[1m${formatHeader(context, width)}\x1b[0m`];
-  for (let index = context.top; index < context.top + height; index++) {
-    const node = context.rows[index];
-    if (!node) {
-      lines.push("");
-      continue;
-    }
-    lines.push(formatRow(context, node, width, index === context.cursor));
+  const side = context.showDetails ? panelWidth(width) : 0;
+  // Three columns are taken by the vertical separator and the spaces around it.
+  const lines = formatList(context, side ? width - side - 3 : width, height);
+  const selected = context.rows[context.cursor];
+  if (side && selected) {
+    const summary = summaryOf(context, selected);
+    const panel = formatDetails(context.locations, selected, summary, side, lines.length);
+    for (let index = 0; index < lines.length; index++) lines[index] += ` ${paint("│", colors.grey)} ${panel[index]}`;
   }
   lines.push(formatLegend());
-  lines.push(fit("size: total in the tank   checked out: the files appear in your home folder", width));
+  lines.push(fit("stored: annex content is transferred separately   checked out: in your home folder", width));
   lines.push(fit(context.message, width));
-  lines.push(`\x1b[2m${fit(help, width)}\x1b[0m`);
-  process.stdout.write("\x1b[H" + lines.join("\x1b[K\n") + "\x1b[K\x1b[J");
+  lines.push(`\x1b[2m${fit(hint, width)}\x1b[0m`);
+  let output = "\x1b[H" + lines.join("\x1b[K\n") + "\x1b[K\x1b[J";
+  const rows = process.stdout.rows || 24;
+  if (context.showHelp) output += overlayHelp(width, rows);
+  if (context.mode === "confirm") {
+    output += overlay(formatQuestion(context.question, width), questionWidth(width), width, rows);
+  }
+  process.stdout.write(output);
 }
