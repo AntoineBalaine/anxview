@@ -91,7 +91,7 @@ export function moveToAnnex(repo: Repo, nodes: TreeNode[]): boolean {
     runOnPaths(repo, [...git, "rm", "--cached", "--sparse", "-q", "--"], paths) &&
     addMoved(repo, paths, "annex") &&
     // A line which keeps one of these files in git would move it back when it is edited.
-    keepStorage(repo, paths, "annex") === null &&
+    hasSucceeded(keepStorage(repo, paths, "annex")) &&
     runVisible(repo, ["git", "commit", "-q", "-m", `move to annex: ${nameOfEntries(nodes)}`]);
   if (!moved) {
     // Git-annex has replaced some files with links by now, so their content is put back first.
@@ -131,12 +131,16 @@ export function addPlainGitRules(repo: Repo, paths: string[]): void {
   appendFileSync(file, added);
 }
 
+/** Return true when a step of a move has succeeded, or else show its error. */
+export function hasSucceeded(error: string | null): boolean {
+  if (error !== null) report(`\n${error}\n`);
+  return error === null;
+}
+
 /** Add the files of a move, and show the error when this fails. */
 export function addMoved(repo: Repo, paths: string[], storage: Storage): boolean {
   report(`\nAdding ${paths.length} file(s) to ${storage}\n`);
-  const error = addToIndex(repo, paths, storage);
-  if (error !== null) report(`${error}\n`);
-  return error === null;
+  return hasSucceeded(addToIndex(repo, paths, storage));
 }
 
 /** Return true when the index holds the content of all the files, and not a link or a pointer. */
@@ -165,7 +169,7 @@ export function moveToGit(repo: Repo, nodes: TreeNode[]): boolean {
   addPlainGitRules(repo, paths);
   const moved =
     runVisible(repo, ["git", "add", "--sparse", ".gitattributes"]) &&
-    untrackFiles(repo, paths) === null &&
+    hasSucceeded(untrackFiles(repo, paths)) &&
     addMoved(repo, paths, "git") &&
     areInGit(repo, paths) &&
     runVisible(repo, ["git", "commit", "-q", "-m", `move to git: ${nameOfEntries(nodes)}`]);

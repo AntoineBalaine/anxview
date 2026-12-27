@@ -133,7 +133,7 @@ export async function watchRefresh(context: Context): Promise<void> {
   context.fetching = null;
   if (status === 0) {
     try {
-      context.locations = loadLocations(context.repo);
+      refreshLocations(context);
       context.serverKnown = true;
       showIncoming(context);
     } catch (error) {
@@ -171,15 +171,30 @@ export function stopRefresh(context: Context): void {
   for (let attempt = 0; attempt < 100 && isGroupRunning(group); attempt++) Bun.sleepSync(20);
 }
 
+/** Return the commit of the git-annex branch, which changes when the location record does. */
+export function recordVersion(repo: Repo): string {
+  return output(repo, ["rev-parse", "git-annex"]);
+}
+
+/**
+ * Bring the location record up to date. Reading all of it takes a while, so we only do it when its
+ * branch has moved. The version is read first, so that a commit which is made in the meantime is
+ * noticed the next time.
+ */
+export function refreshLocations(context: Context): void {
+  const version = recordVersion(context.repo);
+  if (version === context.locationsVersion) {
+    applyJournal(context.repo, context.locations);
+    return;
+  }
+  context.locations = loadLocations(context.repo);
+  context.locationsVersion = version;
+}
+
 /** Read the repository again, while keeping the cursor on the same path. */
 export function reload(context: Context): void {
   const path = context.rows[context.cursor]?.path;
-  // Reading the location log takes a while, so we only do it when its branch has moved.
-  const version = output(context.repo, ["rev-parse", "git-annex"]);
-  if (version !== context.locationsVersion) {
-    context.locations = loadLocations(context.repo);
-    context.locationsVersion = version;
-  } else applyJournal(context.repo, context.locations);
+  refreshLocations(context);
   context.root = loadTree(context.repo, context.locations);
   context.summaries.clear();
   applyIncoming(context.root, incomingChanges(context.repo));
@@ -590,9 +605,11 @@ export function main(): void {
   const repo = new Repo(gitDir, workTree);
   if (!process.stdin.isTTY) throw new Error("The viewer needs to run in a terminal.");
   process.stdout.write("Reading the location record of git-annex…\n");
+  const version = recordVersion(repo);
   const locations = loadLocations(repo);
   process.stdout.write("Reading the list of files…\n");
   const context = new Context(repo, loadTree(repo, locations), locations);
+  context.locationsVersion = version;
   updateRows(context);
   process.on("uncaughtException", onFatalError);
   process.on("unhandledRejection", onFatalError);
