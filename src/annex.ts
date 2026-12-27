@@ -1,7 +1,7 @@
 import { addToIndex, keepStorage, restoreAll, untrackFiles, type Storage } from "./storage";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { actionEnvironment, changedPaths, report, runOnPaths, runVisible, succeeds, type Repo } from "./git";
+import { actionEnvironment, changedPaths, report, runOnPaths, runVisible, succeeds, type Repo, output } from "./git";
 import { annexedPaths, type TreeNode } from "./tree";
 
 /** Git-annex leaves hidden files in plain git, so we do not try to move them. */
@@ -195,11 +195,26 @@ export function push(repo: Repo): boolean {
   if (!runVisible(repo, ["git", "annex", "push", "origin"])) return false;
   const ahead = commitsAhead(repo);
   if (ahead === null || ahead === 0) return true;
-  report(
-    `\nThe server did not take ${ahead} commit(s), so its files are unchanged. It may have uncommitted ` +
-      "changes, or commits which you have not pulled. The output above says why.\n",
-  );
+  report(`\nThe server did not take ${ahead} commit(s), so its files are unchanged.\n`);
+  explainRefusal(repo);
   return false;
+}
+
+/**
+ * Say why the server did not take the commits, and what to do about it. Git-annex does not always
+ * print the reason, so we ask the server for its commits and look for some which we lack.
+ */
+export function explainRefusal(repo: Repo): void {
+  if (!runVisible(repo, ["git", "fetch", "-q", "origin"])) return;
+  const behind = Number(output(repo, ["rev-list", "--count", "HEAD..@{upstream}"]));
+  if (behind > 0) {
+    report(`\nThe server has ${behind} commit(s) which this machine lacks. Press p to pull them, and then P again.\n`);
+    return;
+  }
+  report(
+    "\nThis machine has all the commits of the server, so the server most likely has uncommitted changes. " +
+      "Commit them on the server, and then press P again.\n",
+  );
 }
 
 /** Count the commits which the server did not have the last time we heard from it, or null. */

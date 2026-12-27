@@ -140,7 +140,13 @@ test("a push which the server refuses is reported as a failure", function refuse
   shell(server, "echo changed on the server >> docs/two.pdf");
   shell(client, "echo changed here >> docs/two.pdf && git commit -qam client");
   expect(push(repo)).toBe(false);
-  expect(readLog().join("\n")).toContain("The server did not take");
+  expect(readLog().join("\n")).toContain("so the server most likely has uncommitted changes");
+});
+
+test("a push to a server which has newer commits says to pull first", function behindPush() {
+  shell(server, "git checkout -q -- . && echo note > newer.txt && git -c annex.largefiles=nothing add newer.txt && git commit -qm newer");
+  expect(push(repo)).toBe(false);
+  expect(readLog().join("\n")).toContain("Press p to pull them");
 });
 
 test("a fetch marks the news of the server without changing files, and pull gets them", function incoming() {
