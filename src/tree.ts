@@ -21,7 +21,7 @@ export class TreeNode {
   incomingCount = 0;
   /** The number of local changes of each kind at or below this row. */
   changes: Partial<Record<"M" | "S" | "↑" | "!", number>> = {};
-  /** True for a row which stands for something that this Mac does not have yet. */
+  /** True for a row which stands for something that this machine does not have yet. */
   onlyOnServer = false;
   /** For such a row, the number of files and of annexed files, and whether a size is unknown. */
   serverFiles = 0;
@@ -85,13 +85,17 @@ export function annexKey(text: string): string | null {
   return match ? decodeKey(match[1]!) : null;
 }
 
-/** Return the size recorded in a git-annex key, or null when the text is not a link to annexed content. */
-export function annexSize(linkTarget: string): number | null {
-  const key = annexKey(linkTarget);
-  if (key === null) return null;
+/** Return the size which is recorded in a git-annex key, or 0 when it has none. */
+export function keySize(key: string): number {
   // The name follows the first "--", and it may contain anything, so we only search before it.
   const match = /-s(\d+)/.exec(key.slice(0, Math.max(0, key.indexOf("--"))));
   return match ? Number(match[1]) : 0;
+}
+
+/** Return the size of the annexed content which a text leads to, or null when it leads to none. */
+export function annexSize(linkTarget: string): number | null {
+  const key = annexKey(linkTarget);
+  return key === null ? null : keySize(key);
 }
 
 /** Read the targets of all symbolic links, as far as they are stored locally. */

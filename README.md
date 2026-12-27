@@ -8,6 +8,7 @@ A sparse checkout means that git keeps the history of every tracked file, but on
 - [Moving between git and the annex](#moving-between-git-and-the-annex)
 - [Pushing and pulling](#pushing-and-pulling)
 - [The changes view](#the-changes-view)
+- [The health view](#the-health-view)
 - [Adding files](#adding-files)
 - [Running on the server](#running-on-the-server)
 - [Development](#development)
@@ -32,6 +33,7 @@ The keys `c`, `d`, `y`, `X` and `T` act on the selected entries, or on the one u
 | `u`                        | Clear the selection                                                                          |
 | `a`                        | Open `lf` to add files                                                                       |
 | `e`                        | Edit the file under the cursor                                                               |
+| `H`                        | View the health of the annex                                                                 |
 | `v`                        | Open the changes view                                                                        |
 | `c`                        | Check out                                                                                    |
 | `y`                        | Copy the full path to the clipboard                                                          |
@@ -82,6 +84,14 @@ The server refuses to update its files when they have changes which are not comm
 It lists the changed files and the unpushed commits, and shows the changed lines of the row under the cursor, including those of annexed text files. As in lazygit, a file is green when staged, yellow when partly staged and red otherwise. `space` stages or unstages a file or a folder, `e` edits a file, `a` stages or unstages everything, `C` commits what is staged, and `P` pushes. `PgUp` and `PgDn`, or `J` and `K`, scroll the changed lines. `X` and `T` choose the storage of a new file, `?` lists the keys, and `q` goes back. The view uses git's staging area, so it agrees with lazygit. Untracked files are not listed.
 
 The tank view marks rows with `M` (modified), `S` (staged), `↑` (not pushed) and `!` (conflict). The name of a file or folder with staged changes is green, or yellow when some are not staged.
+
+# The health view
+
+`H` shows the state of the whole annex: how many copies the annexed files have, which folders only have one, what each machine holds, the space which is used and free, what is not committed or pushed yet, the checked out files whose content is not here, and the links which lead to the annex of another machine. In the space section, identical files count once, because git-annex stores their content once. `Enter` on a folder or a file shows it in the tank, and `Enter` on a synchronisation line opens the changes view.
+
+The viewer also looks for content which no file uses anymore, with `git annex unused`. The scan starts in the background once the server has been checked. An action stops it, and it starts again when the action is over. Its result is kept, and `u` runs it again. The viewer does not delete anything which it finds.
+
+The number of copies comes from what git-annex has recorded, so a disk which has died is still counted until you run `git annex dead` for it.
 
 # Adding files
 

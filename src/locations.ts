@@ -9,6 +9,10 @@ export class LocationLog {
   places = new Map<string, string[]>();
   /** The identifier of this machine's repository, or an empty text when it has none. */
   self = "";
+  /** The repositories which were declared dead. Git-annex no longer counts what they hold as copies. */
+  dead = new Set<string>();
+  /** For each repository identifier, the time of its most recent line in the location logs. */
+  seen = new Map<string, number>();
   /** A readable name for each repository identifier. */
   names = new Map<string, string>();
   /** How long ago the log was last written, as git describes it. */
@@ -50,12 +54,13 @@ export function keyFromLogPath(path: string): string {
  * Each line of a location log is "TIMESTAMP STATUS UUID", where the status "1" means that the
  * repository has the content. For each repository, only the most recent line counts.
  */
-export function parseLocationLog(text: string): string[] {
+export function parseLocationLog(text: string, seen?: Map<string, number>): string[] {
   const latest = new Map<string, [number, string]>();
   for (const line of text.split("\n")) {
     const [timestamp, status, uuid] = line.split(" ");
     if (!uuid) continue;
     const time = parseFloat(timestamp!);
+    if (seen && time > (seen.get(uuid) ?? 0)) seen.set(uuid, time);
     const previous = latest.get(uuid);
     if (!previous || time >= previous[0]) latest.set(uuid, [time, status!]);
   }
@@ -64,6 +69,25 @@ export function parseLocationLog(text: string): string[] {
     if (entry[1] === "1") places.push(uuid);
   }
   return places.sort();
+}
+
+/**
+ * Each line of the trust log is "UUID STATUS timestamp=TIME", where the status "X" means that the
+ * repository is dead. For each repository, only the most recent line counts.
+ */
+export function parseDead(text: string): Set<string> {
+  const latest = new Map<string, number>();
+  const dead = new Set<string>();
+  for (const line of text.split("\n")) {
+    const [uuid, status, stamp] = line.split(" ");
+    if (!uuid || !status) continue;
+    const time = parseFloat((stamp ?? "").replace("timestamp=", "")) || 0;
+    if (time < (latest.get(uuid) ?? 0)) continue;
+    latest.set(uuid, time);
+    if (status === "X") dead.add(uuid);
+    else dead.delete(uuid);
+  }
+  return dead;
 }
 
 /** Read many blobs in one process. The blobs which are not stored locally are left out. */
@@ -98,7 +122,7 @@ export function readNames(repo: Repo, uuidLog: string): Map<string, string> {
   for (const line of output.split("\n")) {
     const [setting, uuid] = line.split(" ");
     if (!uuid) continue;
-    const label = setting === "annex.uuid" ? "this Mac" : setting!.split(".")[1]!;
+    const label = setting === "annex.uuid" ? "this machine" : setting!.split(".")[1]!;
     names.set(uuid, `${names.get(uuid) ?? uuid} (${label})`);
   }
   return names;
@@ -117,9 +141,14 @@ export function applyJournal(repo: Repo, log: LocationLog): void {
   if (!existsSync(journal)) return;
   for (const name of readdirSync(journal)) {
     const path = name.replace(/__|_/g, decodeSeparator);
-    if (path.split("/").length !== 3 || !path.endsWith(".log")) continue;
+    const isLocationLog = path.split("/").length === 3 && path.endsWith(".log");
+    if (!isLocationLog && path !== "trust.log") continue;
     try {
-      log.places.set(keyFromLogPath(path), parseLocationLog(readFileSync(join(journal, name), "utf8")));
+      if (path === "trust.log") {
+        log.dead = parseDead(readFileSync(join(journal, name), "utf8"));
+        continue;
+      }
+      log.places.set(keyFromLogPath(path), parseLocationLog(readFileSync(join(journal, name), "utf8"), log.seen));
     } catch {
       // The entry was committed to the branch while we were reading the folder.
     }
@@ -138,16 +167,17 @@ export function loadLocations(repo: Repo): LocationLog {
     const path = record.slice(tab + 1);
     // The location logs are two folders deep, unlike the other logs of the branch.
     const isLocationLog = path.split("/").length === 3 && path.endsWith(".log");
-    if (!isLocationLog && path !== "uuid.log") continue;
+    if (!isLocationLog && path !== "uuid.log" && path !== "trust.log") continue;
     const sha = record.slice(0, tab).split(" ")[2]!;
     paths.set(path, sha);
     shas.add(sha);
   }
   const blobs = readBlobs(repo, shas);
   for (const [path, sha] of paths) {
-    if (path === "uuid.log") continue;
-    log.places.set(keyFromLogPath(path), parseLocationLog(blobs.get(sha) ?? ""));
+    if (path === "uuid.log" || path === "trust.log") continue;
+    log.places.set(keyFromLogPath(path), parseLocationLog(blobs.get(sha) ?? "", log.seen));
   }
+  log.dead = parseDead(blobs.get(paths.get("trust.log") ?? "") ?? "");
   applyJournal(repo, log);
   log.self = output(repo, ["config", "annex.uuid"]).trim();
   log.names = readNames(repo, blobs.get(paths.get("uuid.log") ?? "") ?? "");
@@ -164,6 +194,15 @@ export function tallyFor(tallies: Map<string, Tally>, uuid: string): Tally {
   return tally;
 }
 
+/** Return the repositories whose copy of a key counts, which leaves out the dead ones. */
+export function livePlaces(log: LocationLog, key: string): string[] {
+  const places: string[] = [];
+  for (const uuid of log.places.get(key) ?? []) {
+    if (!log.dead.has(uuid)) places.push(uuid);
+  }
+  return places;
+}
+
 /** Add one file to a summary. */
 export function summarizeFile(summary: Summary, log: LocationLog, node: TreeNode): void {
   if (node.onlyOnServer) return;
@@ -172,7 +211,7 @@ export function summarizeFile(summary: Summary, log: LocationLog, node: TreeNode
     return;
   }
   summary.annexed.add(node.bytes);
-  const places = log.places.get(node.key) ?? [];
+  const places = livePlaces(log, node.key);
   if (places.length === 0) summary.noCopy.add(node.bytes);
   if (places.length === 1) {
     summary.oneCopy.add(node.bytes);

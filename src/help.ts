@@ -9,6 +9,7 @@ export const shortcuts = [
   ["space", "select or unselect"],
   ["u", "clear the selection"],
   ["v", "view the changes, stage and commit"],
+  ["H", "view the health of the annex"],
   ["a", "add files, with lf"],
   ["c", "check out"],
   ["e", "edit the file"],
@@ -44,6 +45,18 @@ export const changesShortcuts = [
   ["g", "open lazygit"],
   ["?", "show this help"],
   ["q v Esc", "back to the tank"],
+];
+
+/** The keys of the health view. */
+export const healthShortcuts = [
+  ["j k ↓ ↑", "move"],
+  ["PgDn PgUp", "move by a page"],
+  ["Enter l →", "show the entry in the tank, or the changes"],
+  ["u", "scan for unused content again"],
+  ["r", "read the repository again"],
+  ["G", "go to the bottom"],
+  ["?", "show this help"],
+  ["q H Esc", "back to the tank"],
 ];
 
 export const keyColumnWidth = 11;

@@ -103,7 +103,7 @@ export function moveToAnnex(repo: Repo, nodes: TreeNode[]): boolean {
     for (const path of failed) report(`"${path}" could not be put back, so please check it.\n`);
     return false;
   }
-  report("\nThe move is committed on this Mac. Press P to push it to the server.\n");
+  report("\nThe move is committed on this machine. Press P to push it to the server.\n");
   return true;
 }
 
@@ -180,7 +180,7 @@ export function moveToGit(repo: Repo, nodes: TreeNode[]): boolean {
     report("\nNothing was committed, and the files are stored as before.\n");
     return false;
   }
-  report("\nThe move is committed on this Mac. Press P to push it to the server.\n");
+  report("\nThe move is committed on this machine. Press P to push it to the server.\n");
   return true;
 }
 

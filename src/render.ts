@@ -1,5 +1,6 @@
 import { formatDetails } from "./details";
 import { renderChanges } from "./changesView";
+import { renderHealth } from "./healthView";
 import { overlayHelp } from "./help";
 import { formatQuestion, overlay, questionWidth } from "./modal";
 import { Summary, summarize } from "./locations";
@@ -131,7 +132,7 @@ export function formatRow(context: Context, node: TreeNode, width: number, selec
   const here = hereMark(node);
   const checkedOut = checkedOutLabel(node).padEnd(11);
   if (node.onlyOnServer) {
-    // None of such a row is on this Mac yet, and its mark says why.
+    // None of such a row is on this machine yet, and its mark says why.
     const stored = node.serverAnnexed === 0 ? "git" : node.serverAnnexed === node.serverFiles ? "annex" : "mixed";
     const known = serverSize(node);
     const rest = ` ${known.padStart(8)}  ${stored.padEnd(6)}  ○     ${"no".padEnd(11)}`;
@@ -153,7 +154,7 @@ export function formatLegend(): string {
   const all = paint("●", colors.green);
   const some = paint("◐", colors.yellow);
   const none = paint("○", colors.grey);
-  return `here: ${all} all content is on this Mac  ${some} some of it  ${none} none of it`;
+  return `here: ${all} all content is on this machine  ${some} some of it  ${none} none of it`;
 }
 
 /** Keep the cursor inside the part of the list which is on the screen. */
@@ -213,6 +214,10 @@ export function render(context: Context): void {
   const width = screenWidth();
   if (context.showLog) {
     renderLog(context, width);
+    return;
+  }
+  if (context.showHealth) {
+    renderHealth(context, width);
     return;
   }
   if (context.showChanges) {

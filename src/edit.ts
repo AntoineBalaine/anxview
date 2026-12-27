@@ -13,12 +13,12 @@ export function editProblem(repo: Repo, path: string): string | null {
   try {
     lstatSync(file);
   } catch {
-    return "This file is not on this Mac.";
+    return "This file is not on this machine.";
   }
   try {
     statSync(file);
   } catch {
-    return "The content of this file is not on this Mac. Press p in the tank view to pull it.";
+    return "The content of this file is not on this machine. Press p in the tank view to pull it.";
   }
   return null;
 }

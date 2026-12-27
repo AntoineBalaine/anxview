@@ -11,6 +11,8 @@ import { foldLog, type PanelLine } from "./details";
 import { readLog, writeLog } from "./log";
 import { editFile, editProblem } from "./edit";
 import { openLf } from "./lf";
+import type { Health, Unused } from "./health";
+import { healthKey, openHealth, refreshHealth, resumeScan, stopScan } from "./healthView";
 import type { Storage } from "./storage";
 import { applyIncoming, incomingChanges } from "./incoming";
 import { applyJournal, loadLocations, type LocationLog, type Summary } from "./locations";
@@ -61,6 +63,17 @@ export class Context {
   serverKnown = false;
   fetching: ReturnType<typeof startRefresh> | null = null;
   summaries = new Map<TreeNode, Summary>();
+  showHealth = false;
+  health: Health | null = null;
+  /** The result of the last scan for unused content, or null when there was none. */
+  unused: Unused | null = null;
+  healthCursor = 0;
+  healthTop = 0;
+  /** The scan for unused content, while it runs. */
+  scan: Bun.Subprocess<"ignore", "ignore", "pipe"> | null = null;
+  scanError = "";
+  /** True once a scan has run to its end, so that we do not start another one on our own. */
+  scanned = false;
 
   constructor(repo: Repo, root: TreeNode, locations: LocationLog) {
     this.locations = locations;
@@ -136,6 +149,7 @@ export async function watchRefresh(context: Context): Promise<void> {
       refreshLocations(context);
       context.serverKnown = true;
       showIncoming(context);
+      if (context.showHealth) refreshHealth(context);
     } catch (error) {
       showError(context, error);
     }
@@ -143,6 +157,8 @@ export async function watchRefresh(context: Context): Promise<void> {
     const error = (await new Response(child.stderr).text()).trim().split("\n")[0];
     context.server = `Could not reach the server: ${error}`;
   }
+  // The scan waits for the check of the server, so that the two do not slow each other down.
+  resumeScan(context);
   if (context.mode !== "pause") render(context);
 }
 
@@ -156,19 +172,30 @@ export function isGroupRunning(group: number): boolean {
   }
 }
 
+/** Stop a process with the commands which it has started, and wait until they have ended. */
+export function stopGroup(group: number): void {
+  try {
+    process.kill(-group, "SIGTERM");
+  } catch {
+    // The process has just ended on its own, so there is nothing to stop.
+    return;
+  }
+  for (let attempt = 0; attempt < 100 && isGroupRunning(group); attempt++) Bun.sleepSync(20);
+}
+
 /** Stop the background script with its git commands, and wait until they have let go of the repository. */
 export function stopRefresh(context: Context): void {
   if (context.fetching === null) return;
   const group = context.fetching.pid;
   context.fetching = null;
   context.server = "The check of the server was interrupted.";
-  try {
-    process.kill(-group, "SIGTERM");
-  } catch {
-    // The script has just ended on its own, so there is nothing to stop.
-    return;
-  }
-  for (let attempt = 0; attempt < 100 && isGroupRunning(group); attempt++) Bun.sleepSync(20);
+  stopGroup(group);
+}
+
+/** Stop what runs in the background, because it would compete with an action for the repository. */
+export function stopBackground(context: Context): void {
+  stopRefresh(context);
+  stopScan(context);
 }
 
 /** Return the commit of the git-annex branch, which changes when the location record does. */
@@ -204,6 +231,7 @@ export function reload(context: Context): void {
   // The marks of the local changes belong to the tree which was just read.
   if (context.showChanges) refreshChanges(context);
   else applyChanges(context.root, loadChanges(context.repo));
+  if (context.showHealth) refreshHealth(context);
 }
 
 /**
@@ -217,6 +245,8 @@ export function returnToScreen(context: Context): void {
   render(context);
   context.message = message;
   reload(context);
+  // An action stops the scan, so it is started again when the action is over.
+  resumeScan(context);
 }
 
 export function enterScreen(): void {
@@ -250,7 +280,7 @@ export function onFatalError(error: unknown): void {
 
 /** Run an action outside of the full screen view, so that the user can read its output. */
 export function perform(context: Context, action: Action, nodes: TreeNode[]): void {
-  stopRefresh(context);
+  stopBackground(context);
   leaveScreen();
   const succeeded = action(context.repo, nodes);
   // A pull has contacted the server, even when the check at the start could not.
@@ -359,7 +389,7 @@ export function closeNode(context: Context, node: TreeNode): void {
 }
 
 export function openLazygit(context: Context): void {
-  stopRefresh(context);
+  stopBackground(context);
   leaveScreen();
   const error = runInteractive(context.repo, ["lazygit"]);
   returnToScreen(context);
@@ -373,7 +403,7 @@ export function openEditor(context: Context, path: string): void {
     context.message = problem;
     return;
   }
-  stopRefresh(context);
+  stopBackground(context);
   leaveScreen();
   const error = editFile(context.repo, path);
   returnToScreen(context);
@@ -394,7 +424,7 @@ export function addFromFolder(context: Context, node: TreeNode | undefined): voi
     context.message = "This folder is not checked out.";
     return;
   }
-  stopRefresh(context);
+  stopBackground(context);
   leaveScreen();
   const succeeded = openLf(context.repo, path);
   returnToScreen(context);
@@ -402,7 +432,7 @@ export function addFromFolder(context: Context, node: TreeNode | undefined): voi
 }
 
 export function quit(context: Context): void {
-  stopRefresh(context);
+  stopBackground(context);
   leaveScreen();
   process.exit(0);
 }
@@ -517,6 +547,7 @@ export function browseKey(context: Context, key: string): void {
   else if (key === "?") context.showHelp = true;
   else if (key === "L") openLog(context);
   else if (key === "v") openChanges(context);
+  else if (key === "H") openHealth(context);
   else if (key === "a") addFromFolder(context, node);
   else if (key === "P") askPush(context);
   else if (key === "p") askPull(context);
@@ -567,6 +598,7 @@ export function handleKey(context: Context, key: string): void {
   else if (context.mode === "message") messageKey(context, key);
   else if (context.mode === "confirm") confirmKey(context, key);
   else if (context.mode === "filter") filterKey(context, key);
+  else if (context.mode === "browse" && context.showHealth) healthKey(context, key);
   else if (context.mode === "browse" && context.showChanges) changesKey(context, key);
   else if (context.mode === "browse") browseKey(context, key);
   else {

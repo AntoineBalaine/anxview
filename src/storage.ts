@@ -186,7 +186,7 @@ export function untrackFiles(repo: Repo, paths: string[]): string | null {
   const annexed = annexedPaths(repo, paths.filter(isOnDisk.bind(null, repo)));
   // Everything is checked before the first change, so that a refusal leaves all the files as they were.
   for (const path of annexed) {
-    if (!hasContent(repo, path)) return `The content of "${path}" is not on this Mac.`;
+    if (!hasContent(repo, path)) return `The content of "${path}" is not on this machine.`;
   }
   for (const path of annexed) {
     try {

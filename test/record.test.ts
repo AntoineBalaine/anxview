@@ -71,6 +71,6 @@ test("a move which fails because the record is wrong says why, and is undone", f
   const node = loadTree(repo, loadLocations(repo)).children!.get("d.pdf")!;
   expect(node.filesHere).toBe(1);
   expect(moveToGit(repo, [node])).toBe(false);
-  expect(readLog().join("\n")).toContain('The content of "d.pdf" is not on this Mac.');
+  expect(readLog().join("\n")).toContain('The content of "d.pdf" is not on this machine.');
   shell("git diff --quiet HEAD");
 });

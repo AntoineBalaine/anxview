@@ -140,7 +140,7 @@ export function unstage(repo: Repo, paths: string[]): string | null {
 /** Commit what is staged, and nothing else. */
 export function commit(message: string, repo: Repo): boolean {
   const succeeded = runVisible(repo, ["git", "commit", "-m", message]);
-  if (succeeded) report("\nCommitted on this Mac. Press P to push it to the server.\n");
+  if (succeeded) report("\nCommitted on this machine. Press P to push it to the server.\n");
   return succeeded;
 }
 
@@ -197,7 +197,7 @@ export function fileDiff(repo: Repo, staged: boolean, path: string): string[] {
   const lines = output(repo, [...options, "--", path]).split("\n");
   // The headers name internal files of git-annex, so we start at the first changed block.
   const start = lines.findIndex(startsBlock);
-  if (start < 0) return ["The changed lines cannot be shown. The old content may not be on this Mac.", "", ...sizes];
+  if (start < 0) return ["The changed lines cannot be shown. The old content may not be on this machine.", "", ...sizes];
   return lines.slice(start, start + 2000);
 }
 
