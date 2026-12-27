@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { groupsOf, readGit, type Repo } from "./git";
-import { decodeKey, readBlobs } from "./locations";
+import { decodeKey, readBlobs, type LocationLog } from "./locations";
 
 /** A file or a folder of the tank. The counters of a folder summarise all the files below it. */
 export class TreeNode {
@@ -229,11 +229,30 @@ export function countFile(node: TreeNode, file: TrackedFile): void {
   node.bytes += file.bytes;
 }
 
-/** Build the tree of all tracked files. This only reads the repository. */
-export function loadTree(repo: Repo): TreeNode {
+/** Return the files which git no longer finds as it left them on the disk. */
+export function touchedPaths(repo: Repo): Set<string> {
+  return new Set(readGit(repo, ["diff-files", "--name-only", "-z"]).toString("utf8").split("\0"));
+}
+
+/** Trust the record of git-annex about the content, without looking at the disk. */
+export function inspectRecord(file: TrackedFile, log: LocationLog): void {
+  if (!file.checkedOut) return;
+  file.here = file.key === null || (log.places.get(file.key)?.includes(log.self) ?? false);
+}
+
+/**
+ * Build the tree of all tracked files. This only reads the repository. With a location log, only the
+ * files which were touched are looked up on the disk, because doing that for every file of a large
+ * checkout takes minutes when the disk cache is cold.
+ */
+export function loadTree(repo: Repo, log: LocationLog | null = null): TreeNode {
   const root = new TreeNode("", "", null, true);
+  const touched = log === null ? null : touchedPaths(repo);
   for (const file of readIndex(repo)) {
-    inspectFile(repo, file);
+    // Git-annex has no record of an ordinary link, so only the disk tells whether it leads somewhere.
+    const ordinaryLink = file.mode === "120000" && file.key === null;
+    if (log === null || ordinaryLink || touched!.has(file.path)) inspectFile(repo, file);
+    else inspectRecord(file, log);
     insertFile(root, file);
   }
   return root;

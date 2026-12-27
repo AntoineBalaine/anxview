@@ -13,7 +13,7 @@ import { editFile, editProblem } from "./edit";
 import { openLf } from "./lf";
 import type { Storage } from "./storage";
 import { applyIncoming, incomingChanges } from "./incoming";
-import { loadLocations, type LocationLog, type Summary } from "./locations";
+import { applyJournal, loadLocations, type LocationLog, type Summary } from "./locations";
 import { formatSize, render, screenWidth } from "./render";
 import { findNode, targets } from "./selection";
 import { addMissing, collectRows, loadTree, TreeNode } from "./tree";
@@ -174,13 +174,13 @@ export function stopRefresh(context: Context): void {
 /** Read the repository again, while keeping the cursor on the same path. */
 export function reload(context: Context): void {
   const path = context.rows[context.cursor]?.path;
-  context.root = loadTree(context.repo);
   // Reading the location log takes a while, so we only do it when its branch has moved.
   const version = output(context.repo, ["rev-parse", "git-annex"]);
   if (version !== context.locationsVersion) {
     context.locations = loadLocations(context.repo);
     context.locationsVersion = version;
-  }
+  } else applyJournal(context.repo, context.locations);
+  context.root = loadTree(context.repo, context.locations);
   context.summaries.clear();
   applyIncoming(context.root, incomingChanges(context.repo));
   if (context.serverKnown) describeServer(context);
@@ -589,8 +589,10 @@ export function main(): void {
   const gitDir = process.env.ANXVIEW_GIT_DIR ?? join(workTree, ".anx");
   const repo = new Repo(gitDir, workTree);
   if (!process.stdin.isTTY) throw new Error("The viewer needs to run in a terminal.");
-  process.stdout.write("Loading the tank…\n");
-  const context = new Context(repo, loadTree(repo), loadLocations(repo));
+  process.stdout.write("Reading the location record of git-annex…\n");
+  const locations = loadLocations(repo);
+  process.stdout.write("Reading the list of files…\n");
+  const context = new Context(repo, loadTree(repo, locations), locations);
   updateRows(context);
   process.on("uncaughtException", onFatalError);
   process.on("unhandledRejection", onFatalError);

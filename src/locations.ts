@@ -1,10 +1,14 @@
-import { readGit, type Repo } from "./git";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { output, readGit, type Repo } from "./git";
 import type { TreeNode } from "./tree";
 
 /** What git-annex has recorded about the machines which hold each piece of content. */
 export class LocationLog {
   /** The identifiers of the repositories which hold the content, indexed by annex key. */
   places = new Map<string, string[]>();
+  /** The identifier of this machine's repository, or an empty text when it has none. */
+  self = "";
   /** A readable name for each repository identifier. */
   names = new Map<string, string>();
   /** How long ago the log was last written, as git describes it. */
@@ -100,6 +104,28 @@ export function readNames(repo: Repo, uuidLog: string): Map<string, string> {
   return names;
 }
 
+export function decodeSeparator(match: string): string {
+  return match === "__" ? "_" : "/";
+}
+
+/**
+ * Git-annex writes a new record to its journal first, and commits it to its branch later, for
+ * example after a `git add`. We therefore read the journal on top of the branch.
+ */
+export function applyJournal(repo: Repo, log: LocationLog): void {
+  const journal = join(repo.gitDir, "annex", "journal");
+  if (!existsSync(journal)) return;
+  for (const name of readdirSync(journal)) {
+    const path = name.replace(/__|_/g, decodeSeparator);
+    if (path.split("/").length !== 3 || !path.endsWith(".log")) continue;
+    try {
+      log.places.set(keyFromLogPath(path), parseLocationLog(readFileSync(join(journal, name), "utf8")));
+    } catch {
+      // The entry was committed to the branch while we were reading the folder.
+    }
+  }
+}
+
 /** Read the location logs from the git-annex branch, without contacting the server. */
 export function loadLocations(repo: Repo): LocationLog {
   const log = new LocationLog();
@@ -122,6 +148,8 @@ export function loadLocations(repo: Repo): LocationLog {
     if (path === "uuid.log") continue;
     log.places.set(keyFromLogPath(path), parseLocationLog(blobs.get(sha) ?? ""));
   }
+  applyJournal(repo, log);
+  log.self = output(repo, ["config", "annex.uuid"]).trim();
   log.names = readNames(repo, blobs.get(paths.get("uuid.log") ?? "") ?? "");
   log.age = readGit(repo, ["log", "-1", "--format=%cr", "git-annex"]).toString("utf8").trim();
   return log;

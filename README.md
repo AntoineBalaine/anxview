@@ -57,6 +57,8 @@ When the viewer opens, it fetches in the background and marks the checked out fi
 
 An unexpected error is shown at the bottom of the screen, and its details are kept in the log.
 
+The `here` column follows what git-annex has recorded, because looking at every file takes minutes on a large checkout. Files which you have modified or deleted are looked up on the disk. Content which was removed without git-annex knowing still shows as present.
+
 # Checking out and removing
 
 `c` puts a file or a folder on the disk, and `p` downloads the content of its annexed files.
